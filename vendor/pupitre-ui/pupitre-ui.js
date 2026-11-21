@@ -18,6 +18,15 @@
     return Array.isArray(value);
   }
 
+  /** True when `child` is inside `parent`; shim-safe (not every Element
+   * implements contains()). */
+  function nodeContains(parent, child) {
+    if (!parent || !child) return false;
+    if (typeof parent.contains === "function") return parent.contains(child);
+    for (var walk = child; walk; walk = walk.parentNode) if (walk === parent) return true;
+    return false;
+  }
+
   function equal(a, b) {
     if (typeof a === "number" || typeof b === "number") {
       return Number(a) === Number(b);
@@ -131,6 +140,10 @@
     return isObject(value) && (value.mixed === true || value.__pui_mixed === true);
   }
 
+  function valueTruthy(value) {
+    return value === true || value === 1 || value === "true" || value === "1" || value === "on";
+  }
+
   function defaultValueOf(field) {
     if (isObject(field.reset) && Object.prototype.hasOwnProperty.call(field.reset, "value")) return field.reset.value;
     if (Object.prototype.hasOwnProperty.call(field, "default")) return field.default;
@@ -234,6 +247,10 @@
       timelineAction: options.timelineAction || null,
       stageAction: options.stageAction || null,
       treeAction: options.treeAction || null,
+      sceneAction: options.sceneAction || null,
+      layersAction: options.layersAction || null,
+      rectsAction: options.rectsAction || null,
+      sceneItem: options.sceneItem || null,
       pageAction: options.pageAction || null,
       moveTreeNode: options.moveTreeNode || null,
       selectionAction: options.selectionAction || null,
@@ -258,6 +275,7 @@
       addCollectionItem: options.addCollectionItem || null,
       removeCollectionItem: options.removeCollectionItem || null,
       renameCollectionItem: options.renameCollectionItem || null,
+      groupSummary: options.groupSummary || null,
       moveCollectionItem: options.moveCollectionItem || null,
       resolveCollectionPath: options.resolveCollectionPath || null,
       validateValue: options.validateValue || null,
@@ -318,6 +336,12 @@
     this.sectionRecords = [];
     this.collectionRecords = [];
     this.tableRecords = [];
+    this.treeRecords = [];
+    this.sceneRecords = [];
+    this.inspectorRecords = [];
+    this.layersRecords = [];
+    this.rectsRecords = [];
+    this.macroRecords = [];
     this.formRecords = [];
     this.presetRecords = [];
     this.shellRecords = [];
@@ -325,6 +349,7 @@
     this.toolbarRecords = [];
     this.toolbarLayouts = [];
     this.menuRecords = [];
+    this.appbarRecords = [];
     this.toastRecords = [];
     this.graphRecords = [];
     this.historyRecords = [];
@@ -363,7 +388,8 @@
     this.langOption = options.lang || options.locale || "";
     this.lang = "en";
     this.dir = "ltr";
-    this.searchEnabled = !!options.search;
+    this.searchMode = options.search === "compact" ? "compact" : options.search === "appbar" ? "appbar" : (options.search ? "full" : "none");
+    this.searchEnabled = this.searchMode !== "none";
     this.paletteEnabled = !!options.palette;
     this.paletteShortcut = String(options.paletteShortcut || "Ctrl+K");
     this.searchQuery = "";
@@ -415,11 +441,12 @@
     this.unbindPaletteShortcut();
     if (this._palette) this._palette.close();
     for (var mr = 0; mr < this.menuRecords.length; mr++) {
-      if (typeof document !== "undefined" && document.removeEventListener) {
+      if (typeof document !== "undefined" && document.removeEventListener && this.menuRecords[mr].outside) {
         document.removeEventListener("mousedown", this.menuRecords[mr].outside, true);
       }
     }
     this.menuRecords = [];
+    this.appbarRecords = [];
     this.destroySlots();
     if (this.fieldColorRecord) this.graphCloseColorPicker(this.fieldColorRecord, true);
     var graphPick = this.graphRecords || [];
@@ -432,6 +459,7 @@
     this.disconnectMeters();
     this.disconnectToolbarLayouts();
     this.disconnectGraphBodies();
+    this.destroyScenes();
     this.doc = doc;
     this.loadPreferences();
     this.lang = this.resolveLanguage(doc);
@@ -445,6 +473,12 @@
     this.sectionRecords = [];
     this.collectionRecords = [];
     this.tableRecords = [];
+    this.treeRecords = [];
+    this.sceneRecords = [];
+    this.inspectorRecords = [];
+    this.layersRecords = [];
+    this.rectsRecords = [];
+    this.macroRecords = [];
     this.formRecords = [];
     this.presetRecords = [];
     this.shellRecords = [];
@@ -452,6 +486,7 @@
     this.toolbarRecords = [];
     this.toolbarLayouts = [];
     this.menuRecords = [];
+    this.appbarRecords = [];
     this.toastRecords = [];
     this.graphRecords = [];
     this.historyRecords = [];
@@ -501,25 +536,19 @@
     }
     this.root = el("div", {class: "pui", "data-pui-root": ""});
     this.root.setAttribute("data-density", this.density);
+    if (this.searchMode === "compact") this.root.setAttribute("data-search", "compact");
+    if (this.searchMode === "appbar") this.root.setAttribute("data-search", "appbar");
     this.applyDocumentRoot(doc);
-    if (this.searchEnabled || this.paletteEnabled) {
-      var searchBar = el("div", {class: "pui-search"});
-      if (this.searchEnabled) {
-        var searchInput = el("input", {type: "search", "aria-label": this.t("search.filter", "Filter parameters"), placeholder: this.t("search.filter", "Filter parameters")});
-        searchInput.value = this.searchQuery;
-        searchInput.addEventListener("input", function () { this.search(searchInput.value); }.bind(this));
-        searchBar.appendChild(searchInput);
-        this.searchInput = searchInput;
-      }
-      if (this.paletteEnabled) {
-        var commandsButton = el("button", {type: "button", class: "pui-button", text: this.t("search.commands", "Commands"), "aria-label": this.t("search.open", "Open command palette")});
-        commandsButton.addEventListener("click", this.openPalette.bind(this));
-        searchBar.appendChild(commandsButton);
-      }
-      this.root.appendChild(searchBar);
+    this.appbarSearchAdded = false;
+    if ((this.searchEnabled || this.paletteEnabled) && this.searchMode !== "appbar") {
+      this.root.appendChild(this.buildSearchBar());
     }
     var panels = doc.panels || [];
     for (var i = 0; i < panels.length; i++) this.root.appendChild(this.buildPanel(panels[i]));
+    // No appbar (or a renderer without one): keep the filter reachable.
+    if (this.searchMode === "appbar" && !this.appbarSearchAdded) {
+      this.root.appendChild(this.buildSearchBar());
+    }
     this.mount.appendChild(this.root);
     this.installTooltips();
     this.root.addEventListener("input", function (event) {
@@ -673,12 +702,9 @@
       var block = action.block;
       if (block && block.id) {
         var found = findAction(doc, str(block.id));
-        if (found) {
-          action.block = found;
-          action.control.textContent = String(found.label || found.id || "Action");
-          action.control.disabled = !!found.disabled;
-        }
+        if (found) action.block = found;
       }
+      this.actionRefresh(action);
     }
     this.signature = key;
     this.syncPageBindings();
@@ -874,6 +900,8 @@
       panelEl.appendChild(head);
       panelEl.setAttribute("aria-labelledby", headingId);
     }
+    var appbarEl = isObject(panel.appbar) ? this.buildAppbar(panel.appbar) : null;
+    if (appbarEl) panelEl.appendChild(appbarEl);
     if (isArray(panel.actions) && panel.actions.length) panelEl.appendChild(this.buildActions(panel.actions));
     var pages = panel.pages || [];
     if (!pages.length) return panelEl;
@@ -885,9 +913,17 @@
       for (var pb = 0; pb < pages.length; pb++) if (String(pages[pb].id || "") === String(bound || "")) panelRecord.active = pb;
     }
     var tablist = null;
+    var tabsInAppbar = !!(appbarEl && isObject(panel.appbar) && panel.appbar.tabs === true);
     if (pages.length > 1) {
       tablist = el("div", {class: "pui-tabs pui-page-tabs", role: "tablist"});
-      panelEl.appendChild(tablist);
+      if (tabsInAppbar) {
+        tablist.classList.add("pui-appbar-tabs");
+        var tabBefore = appbarEl.querySelector(".pui-appbar-search") || appbarEl.querySelector(".pui-appbar-spacer");
+        if (tabBefore) appbarEl.insertBefore(tablist, tabBefore);
+        else appbarEl.appendChild(tablist);
+      } else {
+        panelEl.appendChild(tablist);
+      }
     }
     for (var p = 0; p < pages.length; p++) {
       var page = pages[p];
@@ -901,10 +937,12 @@
         pageEl.appendChild(this.buildWorkbench(page, pageTitleId, pageTitle));
         pageEl.setAttribute("aria-labelledby", pageTitleId);
       } else {
-        if (!embedded) {
+        if (isObject(page.layout) && page.layout.fill) pageEl.classList.add("is-fill");
+        if (!embedded && page.header !== false) {
           pageEl.appendChild(el("h2", {class: "pui-page-title", id: pageTitleId, text: pageTitle}));
           pageEl.setAttribute("aria-labelledby", pageTitleId);
         } else {
+          // A tab already names the page, and a host dock owns the frame.
           pageEl.setAttribute("aria-label", pageTitle);
         }
         for (var s = 0; s < (page.sections || []).length; s++) pageEl.appendChild(this.buildSection(page.sections[s], p, s));
@@ -1189,15 +1227,21 @@
     var toolbarBlocks = el("div", {class: "pui-workbench-toolbar-blocks"});
     groups.toolbar.forEach(function (section, index) { toolbarBlocks.appendChild(self.buildSection(section, self._pageRecordIndex, index)); });
     if (toolbarBlocks.childNodes.length) toolbar.appendChild(toolbarBlocks);
-    wb.appendChild(toolbar);
+    if (layout.toolbar !== false) wb.appendChild(toolbar);
+    else { wb.removeAttribute("aria-labelledby"); wb.setAttribute("aria-label", String(title)); }
 
     var body = el("div", {class: "pui-workbench-body"});
     var pane = function (region, elementTag) {
       var paneTitle = String((layout[region] && layout[region].title) || region);
       var paneId = self.id("workbench-pane");
       var node = el(elementTag, {class: "pui-workbench-pane is-" + region, id: paneId, "data-region": region});
-      node.setAttribute("aria-labelledby", paneId + "-title");
-      node.appendChild(el("div", {class: "pui-workbench-pane-title", id: paneId + "-title", text: paneTitle}));
+      var paneHeader = !(isObject(layout[region]) && layout[region].header === false);
+      if (paneHeader) {
+        node.setAttribute("aria-labelledby", paneId + "-title");
+        node.appendChild(el("div", {class: "pui-workbench-pane-title", id: paneId + "-title", text: paneTitle}));
+      } else {
+        node.setAttribute("aria-label", paneTitle);
+      }
       var content = el("div", {class: "pui-workbench-pane-content"});
       var paneTabs = isObject(layout[region]) && isArray(layout[region].tabs) ? layout[region].tabs.filter(function (tab) { return typeof tab === "string" && tab; }) : [];
       if (paneTabs.length) {
@@ -1298,6 +1342,20 @@
       }
       wb.appendChild(bottomInfo.node);
     }
+    var scrim = el("button", {type: "button", class: "pui-workbench-scrim", "aria-label": "Close side panel", hidden: true});
+    body.appendChild(scrim);
+    rec.scrim = scrim;
+    var updateScrim = function () {
+      var open = rec.narrow && ((rec.panes.left && !rec.collapsed.left) || (rec.panes.right && !rec.collapsed.right));
+      rec.scrim.hidden = !open;
+    };
+    rec.updateScrim = updateScrim;
+    scrim.addEventListener("click", function () {
+      ["left", "right"].forEach(function (region) {
+        if (rec.panes[region] && !rec.collapsed[region]) self.workbenchSetCollapsed(rec, region, true, true);
+      });
+      updateScrim();
+    });
 
     var toggle = function (region, info, shortcut) {
       if (!groups[region].length && !(layout[region] && layout[region].collapsible)) return;
@@ -1443,11 +1501,13 @@
       // an empty stage is not a layout: 900 px was not enough for a 360 px
       // editor pane plus a 380 px inspector, and exactly 900 px escaped the
       // old breakpoint. Use the actual remaining width, not only the viewport.
-      var narrow = viewportWidth <= 900 || availableStage < rec.stageMin;
+      var narrowWidth = Number(layout.narrow_width) || 900;
+      var narrow = viewportWidth <= narrowWidth || availableStage < rec.stageMin;
       if (narrow === rec.narrow) return;
       var enteringNarrow = narrow && !rec.narrow;
       rec.narrow = narrow;
       wb.classList.toggle("is-narrow", narrow);
+      if (rec.updateScrim) rec.updateScrim();
       if (enteringNarrow) {
         ["left", "right"].forEach(function (region) {
           if (!rec.panes[region] || rec.collapsed[region]) return;
@@ -1509,6 +1569,7 @@
     if (rec.buttons[region]) rec.buttons[region].setAttribute("aria-expanded", collapsed ? "false" : "true");
     if (rec.resizers && rec.resizers[region]) rec.resizers[region].style.display = collapsed ? "none" : "";
     try { if (window.localStorage) window.localStorage.setItem("pui.workbench." + rec.pageId + "." + region + ".collapsed", collapsed ? "1" : "0"); } catch (error) {}
+    if (rec.updateScrim) rec.updateScrim();
     if (notify && rec.openBinds[region]) {
       try { this.setPath(rec.openBinds[region], !collapsed); } catch (error) { /* host binding is advisory */ }
     }
@@ -1546,10 +1607,12 @@
   Renderer.prototype.buildSection = function (section, pageIndex, sectionIndex, options) {
     this._sectionRecordIndex = this.sectionRecords.length;
     var embedded = !!this._pageEmbedded;
+    var chrome = section.chrome !== false;
     var id = this.id("section-title");
     var sectionEl = el("section", {class: "pui-section", "data-pui-section": String(section.id || ""), tabindex: "-1"});
+    if (!chrome) sectionEl.classList.add("is-chrome-less");
     var sectionTitle = String(section.title || section.id || "Section");
-    var foldable = !embedded && !!(options && options.foldable);
+    var foldable = !embedded && chrome && !!(options && options.foldable);
     var sectionBody = null;
     if (foldable) {
       var bodyId = this.id("section-body");
@@ -1576,12 +1639,14 @@
       if (folded) setFolded(true);
       toggle.addEventListener("click", function () { setFolded(!sectionBody.hidden); });
       sectionEl.appendChild(sectionBody);
-    } else if (!embedded) {
+    } else if (!embedded && chrome) {
       var head = el("div", {class: "pui-section-head"});
       head.appendChild(el("h3", {id: id, text: sectionTitle}));
       sectionEl.appendChild(head);
       sectionEl.setAttribute("aria-labelledby", id);
     } else {
+      // An embedded panel or a chrome-less section has no visible heading;
+      // keep its accessible name so the region is still discoverable.
       sectionEl.setAttribute("aria-label", sectionTitle);
     }
     var sectionHelp = null;
@@ -1649,6 +1714,10 @@
     if (kind === "timeline") return this.buildTimeline(block);
     if (kind === "stage") return this.buildStage(block);
     if (kind === "tree") return this.buildTree(block);
+    if (kind === "scene") return this.buildScene(block);
+    if (kind === "layers") return this.buildLayers(block);
+    if (kind === "rects") return this.buildRects(block);
+    if (kind === "inspector") return this.buildInspector(block);
     if (kind === "history") return this.buildHistory(block);
     if (kind === "connection") return this.buildConnection(block);
     if (kind === "preview") return this.buildPreview(block);
@@ -5895,26 +5964,162 @@
 
 
 
+  Renderer.prototype.macroOptions = function (block) {
+    if (isObject(block.macros_options)) return block.macros_options;
+    if (isObject(block.macro_options)) return block.macro_options;
+    return {};
+  };
+
+  Renderer.prototype.macroPages = function (block, options) {
+    var pages = [];
+    if (isArray(options.pages)) {
+      options.pages.forEach(function (page) {
+        if (typeof page === "string") pages.push({id: page, label: page});
+        else if (isObject(page) && page.id) pages.push({id: String(page.id), label: String(page.label || page.id)});
+      });
+    } else {
+      var seen = {};
+      (isArray(block.items) ? block.items : []).forEach(function (item) {
+        if (!isObject(item) || !item.page) return;
+        var id = String(item.page);
+        if (seen[id]) return;
+        seen[id] = true;
+        pages.push({id: id, label: id});
+      });
+    }
+    return pages;
+  };
+
+  Renderer.prototype.macroPage = function (rec) {
+    var bind = String(rec.options.page_bind || "");
+    if (bind) {
+      var value = typeof this.adapter.getValueFor === "function"
+        ? this.adapter.getValueFor(bind, rec.block)
+        : this.adapter.getValue(bind);
+      if (value !== undefined && value !== null) return String(value);
+    }
+    if (rec.page !== undefined) return String(rec.page);
+    return rec.options.all === false && rec.pages.length ? rec.pages[0].id : "";
+  };
+
+  Renderer.prototype.macroRendersPage = function (rec, item, page) {
+    if (!page) return true;
+    return !item.page || String(item.page) === page;
+  };
+
+  Renderer.prototype.macroBuildItem = function (rec, item) {
+    var self = this;
+    var control = el("button", {type: "button", class: "pui-macro", "data-pui-macro": String(item.id || "")});
+    if (item.color) control.style.setProperty("--pui-macro-color", String(item.color));
+    if (item.size === "2x1") control.classList.add("is-wide");
+    if (item.size === "1x2") control.classList.add("is-tall");
+    var iconEl = el("span", {class: "pui-macro-icon", "aria-hidden": "true"});
+    var labelEl = el("span", {class: "pui-macro-label", text: String(item.label || item.id || "Macro")});
+    var badgeEl = el("span", {class: "pui-macro-badge"});
+    control.appendChild(iconEl);
+    control.appendChild(labelEl);
+    control.appendChild(badgeEl);
+    control.addEventListener("click", function () { self.startAction(item, control); });
+    var record = {control: control, block: item, bar: rec.grid, macro: true, status: null,
+      iconEl: iconEl, labelEl: labelEl, badgeEl: badgeEl, pageHidden: false,
+      pageRecordIndex: this._pageRecordIndex, sectionRecordIndex: this._sectionRecordIndex, collectionRecordIndex: this._collectionRecordIndex};
+    this.actions.push(record);
+    rec.records.push(record);
+    this.macroRefreshItem(rec, record);
+    rec.grid.appendChild(control);
+  };
+
+  Renderer.prototype.macroRefreshItem = function (rec, record) {
+    if (!record || !record.control) return;
+    var item = record.block;
+    this.actionRefresh(record);
+    var running = valueTruthy(this.toolbarText(item, "running"));
+    var pressed = this.actionPressed(item);
+    record.control.classList.toggle("is-running", running);
+    record.control.classList.toggle("is-active", pressed === true);
+    record.control.setAttribute("aria-busy", running ? "true" : "false");
+    if (item.a11y && item.a11y.name) record.control.setAttribute("aria-label", String(item.a11y.name));
+    record.pageHidden = !this.macroRendersPage(rec, item, rec.page);
+    record.control.hidden = record.pageHidden || item.visible === false;
+    record.control.disabled = record.pageHidden || this.actionDisabled(item);
+  };
+
+  Renderer.prototype.macroRender = function (rec) {
+    var self = this;
+    if (!rec || !rec.grid) return;
+    rec.records.forEach(function (record) {
+      var index = self.actions.indexOf(record);
+      if (index >= 0) self.actions.splice(index, 1);
+    });
+    rec.records = [];
+    rec.grid.textContent = "";
+    rec.page = this.macroPage(rec);
+    var visible = 0;
+    (isArray(rec.block.items) ? rec.block.items : []).forEach(function (item) {
+      if (!isObject(item) || item.hidden === true) return;
+      if (!self.macroRendersPage(rec, item, rec.page)) return;
+      visible += 1;
+      self.macroBuildItem(rec, item);
+    });
+    rec.count.textContent = visible + " macro" + (visible === 1 ? "" : "s");
+    rec.empty.hidden = visible > 0;
+    if (rec.pageSelect) rec.pageSelect.value = rec.page;
+    this.macroRefreshPageLabel(rec);
+  };
+
+  Renderer.prototype.macroRefreshPageLabel = function (rec) {
+    if (!rec || !rec.pageSelect) return;
+    var options = rec.pageSelect.options;
+    for (var i = 0; i < options.length; i += 1) {
+      if (options[i].value === rec.page) { rec.pageSelect.selectedIndex = i; break; }
+    }
+  };
+
+  Renderer.prototype.macroRefresh = function (rec) {
+    if (!rec) return;
+    var page = this.macroPage(rec);
+    if (page !== rec.page) { this.macroRender(rec); return; }
+    var self = this;
+    rec.records.forEach(function (record) { self.macroRefreshItem(rec, record); });
+  };
+
   Renderer.prototype.buildMacros = function (block) {
     var self = this;
+    var options = this.macroOptions(block);
+    var pages = this.macroPages(block, options);
     var root = el("section", {class: "pui-macros", "data-pui-macros": String(block.id || "")});
+    root.setAttribute("data-layout", String(options.layout || "grid"));
+    if (options.compact === true) root.classList.add("is-compact");
+    if (options.head === false) root.setAttribute("aria-label", String(block.label || block.id || "Macros"));
     var head = el("div", {class: "pui-macros-head"});
     head.appendChild(el("h4", {text: String(block.label || block.id || "Macros")}));
-    var items = isArray(block.items) ? block.items : [];
-    head.appendChild(el("span", {class: "pui-macros-count", text: items.length + " macros"}));
-    root.appendChild(head);
+    var count = el("span", {class: "pui-macros-count", role: "status", "aria-live": "polite"});
+    head.appendChild(count);
+    var pageSelect = null;
+    if (pages.length) {
+      var label = el("label", {class: "pui-macros-page"});
+      label.appendChild(el("span", {text: String(options.page_label || "Page")}));
+      pageSelect = el("select", {"aria-label": String(options.page_label || "Macro page")});
+      if (options.all !== false) pageSelect.appendChild(el("option", {value: "", text: String(options.all_label || "All")}));
+      pages.forEach(function (page) { pageSelect.appendChild(el("option", {value: page.id, text: page.label})); });
+      pageSelect.addEventListener("change", function () {
+        rec.page = pageSelect.value;
+        if (options.page_bind) self.setPath(String(options.page_bind), rec.page, block);
+        self.macroRender(rec);
+      });
+      label.appendChild(pageSelect);
+      head.appendChild(label);
+    }
+    if (options.head !== false) root.appendChild(head);
     var grid = el("div", {class: "pui-macros-grid"});
-    items.forEach(function (item) {
-      if (!isObject(item)) return;
-      var button = el("button", {type: "button", class: "pui-macro", text: String(item.label || item.id || "Macro")});
-      if (item.color) button.style.setProperty("--pui-macro-color", String(item.color));
-      if (item.size === "2x1") button.classList.add("is-wide");
-      if (item.size === "1x2") button.classList.add("is-tall");
-      if (item.a11y && item.a11y.name) button.setAttribute("aria-label", String(item.a11y.name));
-      button.addEventListener("click", function () { self.startAction(item, button); });
-      grid.appendChild(button);
-    });
+    var empty = el("p", {class: "pui-macros-empty", text: String(options.empty || (isObject(block.empty) && block.empty.text) || "No macros.")});
     root.appendChild(grid);
+    root.appendChild(empty);
+    var rec = {block: block, options: options, pages: pages, root: root, head: head, grid: grid, empty: empty,
+      count: count, pageSelect: pageSelect, page: undefined, records: [], pageRecordIndex: this._pageRecordIndex,
+      sectionRecordIndex: this._sectionRecordIndex, collectionRecordIndex: this._collectionRecordIndex};
+    this.macroRecords.push(rec);
+    this.macroRender(rec);
     return root;
   };
 
@@ -6359,6 +6564,18 @@
       if (last < source.length) out.push({text: source.slice(last), cls: ""});
       return out;
     }
+    if (lang === "toml") {
+      var toml = /(#[^\n]*)|(^\s*\[\[?[^\]\n]+\]\]?)|(^\s*[A-Za-z0-9_.-]+(?=\s*=))|("(?:\\.|[^"\\])*"|'[^']*')|(-?\d+(?:\.\d+)?)|\b(true|false)\b|([{}\[\],.=])/gm;
+      var tomlLast = 0;
+      var tomlMatch;
+      while ((tomlMatch = toml.exec(source))) {
+        if (tomlMatch.index > tomlLast) out.push({text: source.slice(tomlLast, tomlMatch.index), cls: ""});
+        out.push({text: tomlMatch[0], cls: tomlMatch[1] ? "pui-code-comment" : tomlMatch[2] ? "pui-code-key" : tomlMatch[3] ? "pui-code-key" : tomlMatch[4] ? "pui-code-string" : tomlMatch[5] ? "pui-code-number" : tomlMatch[6] ? "pui-code-literal" : "pui-code-punct"});
+        tomlLast = toml.lastIndex;
+      }
+      if (tomlLast < source.length) out.push({text: source.slice(tomlLast), cls: ""});
+      return out;
+    }
     var generic = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(\/\/[^\n]*|#[^\n]*)|(-?\d+(?:\.\d+)?)|\b(true|false|null|undefined|function|return|if|else|for|while|const|let|var|class|import|export)\b|([{}()\[\],.:;=+\-*\/])/g;
     var cursor = 0;
     while ((match = generic.exec(source))) {
@@ -6481,8 +6698,7 @@
       head.appendChild(exportButton);
     }
     var apply = el("button", {type: "button", class: "pui-button pui-primary", text: self.t("action.save", "Apply")});
-    apply.disabled = !!block.readonly;
-    head.appendChild(apply);
+    if (!block.readonly) head.appendChild(apply);
     root.appendChild(head);
     var editor = el("div", {class: "pui-code-editor", style: "height:" + String(block.height || 260) + "px;"});
     var gutter = el("div", {class: "pui-code-gutter", "aria-hidden": "true"});
@@ -6617,6 +6833,14 @@
       if (String(event.key || "").indexOf("Arrow") === 0 || event.key === "Home" || event.key === "End" || event.key === "PageUp" || event.key === "PageDown") selectSource();
     });
     setHighlight(text);
+    if (block.follow) {
+      var followInitial = function () {
+        area.scrollTop = area.scrollHeight;
+        setHighlight(area.value);
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(followInitial);
+      else setTimeout(followInitial, 0);
+    }
     return root;
   };
 
@@ -8042,6 +8266,7 @@
     try { stored = window.localStorage && window.localStorage.getItem("pui.disclosure." + key); } catch (error) {}
     var defaultOpen = block.open === true || block.default_open === true;
     var open = stored === null || stored === undefined ? defaultOpen : stored === "1";
+    var head = el("div", {class: "pui-disclosure-head"});
     var summary = el("button", {type: "button", class: "pui-disclosure-summary", "aria-expanded": open ? "true" : "false", "aria-controls": bodyId});
     var dot = el("span", {class: "pui-disclosure-dot", "aria-hidden": "true"});
     summary.appendChild(dot);
@@ -8053,10 +8278,23 @@
     var modified = el("span", {class: "pui-disclosure-modified", text: "modified"});
     summary.appendChild(modified);
     summary.appendChild(el("span", {class: "pui-disclosure-chevron", "aria-hidden": "true", text: open ? "▾" : "▸"}));
-    root.appendChild(summary);
+    head.appendChild(summary);
+    var link = null;
+    if (block.href !== undefined || block.href_bind !== undefined) {
+      link = el("a", {class: "pui-disclosure-link", target: String(block.target || "_blank"), rel: String(block.rel || "noopener noreferrer"), text: String(block.link_label || "↗")});
+      link.addEventListener("click", function (event) { if (event.stopPropagation) event.stopPropagation(); });
+      head.appendChild(link);
+    }
+    root.appendChild(head);
     var body = el("div", {class: "pui-disclosure-body", id: bodyId, hidden: !open});
-    (block.blocks || []).forEach(function (child) { body.appendChild(self.buildBlock(child)); });
-    if (isArray(block.actions) && block.actions.length) body.appendChild(self.buildActions(block.actions));
+    var built = false;
+    var buildBody = function () {
+      if (built) return;
+      built = true;
+      (block.blocks || []).forEach(function (child) { body.appendChild(self.buildBlock(child)); });
+      if (isArray(block.actions) && block.actions.length) body.appendChild(self.buildActions(block.actions));
+    };
+    if (block.lazy !== true || open) buildBody();
     root.appendChild(body);
     var refresh = function () {
       var summaryValue = block.summary;
@@ -8078,16 +8316,35 @@
       modified.hidden = !modifiedValue;
       root.classList.toggle("is-modified", modifiedValue);
       body.style.setProperty("--pui-disclosure-depth", String(block.depth || 0));
+      if (link) {
+        var href = block.href;
+        if (block.href_bind) href = self.adapter.getValue(String(block.href_bind));
+        link.hidden = href === undefined || href === null || href === "";
+        if (!link.hidden) link.setAttribute("href", String(href));
+        link.setAttribute("aria-label", "Open " + String(block.label || block.title || block.id || "details"));
+      }
     };
-    var setOpen = function (next) {
+    var setOpen = function (next, persist) {
+      if (next) buildBody();
       open = next;
       summary.setAttribute("aria-expanded", open ? "true" : "false");
       summary.querySelector(".pui-disclosure-chevron").textContent = open ? "▾" : "▸";
       body.hidden = !open;
-      try { if (window.localStorage) window.localStorage.setItem("pui.disclosure." + key, open ? "1" : "0"); } catch (error) {}
+      if (persist !== false) {
+        try { if (window.localStorage) window.localStorage.setItem("pui.disclosure." + key, open ? "1" : "0"); } catch (error) {}
+      }
     };
     summary.addEventListener("click", function () { setOpen(!open); });
-    this.disclosureRecords.push({refresh: refresh});
+    var record = {
+      refresh: refresh,
+      lazy: block.lazy === true,
+      buildBody: buildBody,
+      setOpen: setOpen,
+      isOpen: function () { return open; },
+      searchOpen: false,
+      searchWasOpen: open
+    };
+    this.disclosureRecords.push(record);
     refresh();
     return root;
   };
@@ -9718,10 +9975,20 @@
     var options = isObject(block.commandlog_options) ? block.commandlog_options : {};
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var root = el("section", {class: "pui-commandlog", "data-pui-commandlog": path});
+    if (options.compact === true) root.classList.add("is-compact");
     if (a11y.name || label) root.setAttribute("aria-label", String(a11y.name || label));
     var rec = {block: block, path: path, value: value, root: root, options: options, statusBind: block.status_bind ? String(block.status_bind) : "", history: null, dialog: null};
     var head = el("div", {class: "pui-commandlog-head"});
     head.appendChild(el("h4", {text: label}));
+    var clearItem = isObject(options.clear) ? options.clear : null;
+    var clearButton = null;
+    if (clearItem) {
+      clearButton = el("button", {type: "button", class: "pui-button", text: String(clearItem.label || "Clear")});
+      clearButton.addEventListener("click", function () {
+        if (typeof self.adapter.action === "function") self.adapter.action(clearItem);
+      });
+      head.appendChild(clearButton);
+    }
     var historyButton = el("button", {type: "button", class: "pui-button", text: "History", "aria-haspopup": "dialog", "aria-expanded": "false"});
     head.appendChild(historyButton);
     root.appendChild(head);
@@ -9730,11 +9997,13 @@
     var failures = el("div", {class: "pui-commandlog-failures"});
     root.appendChild(failures);
     var dialog = el("dialog", {class: "pui-dialog pui-commandlog-history", "aria-labelledby": this.id("commandlog-title")});
+    var historyHead = el("div", {class: "pui-commandlog-history-head"});
     var title = el("h5", {id: this.id("commandlog-title"), text: "Command history"});
-    dialog.appendChild(title);
-    var close = el("button", {type: "button", class: "pui-button", text: "Close"});
+    historyHead.appendChild(title);
+    var close = el("button", {type: "button", class: "pui-button pui-commandlog-close", text: "Close"});
     close.addEventListener("click", function () { dialog.close(); historyButton.setAttribute("aria-expanded", "false"); });
-    dialog.appendChild(close);
+    historyHead.appendChild(close);
+    dialog.appendChild(historyHead);
     var list = el("ol", {class: "pui-commandlog-list"});
     dialog.appendChild(list);
     root.appendChild(dialog);
@@ -9802,11 +10071,15 @@
     var options = isObject(block.tree_options) ? block.tree_options : {};
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var root = el("section", {class: "pui-tree", "data-pui-tree": path});
+    if (options.compact === true) root.classList.add("is-compact");
     if (a11y.name || label) root.setAttribute("aria-label", String(a11y.name || label));
     var rec = {block: block, path: path, value: value, root: root, options: options,
       selectionPath: block.selection_bind ? String(block.selection_bind) : "",
       expandedPath: block.expanded_bind ? String(block.expanded_bind) : "",
-      selected: {}, expanded: {}, focusId: "", rows: {}, renaming: null, menu: null, shouldFocus: false};
+      selected: {}, expanded: {}, focusId: "", rows: {}, renaming: null, menu: null, shouldFocus: false,
+      filterText: String(options.filter_text || ""), filterInput: null, count: null, empty: null, anchorId: ""};
+    rec.rootsSignature = this.treeStructureSignature(value.roots || []);
+    this.treeRecords.push(rec);
     var readList = function (bind) {
       var list = bind ? self.adapter.getValue(bind) : null;
       return isArray(list) ? list.map(String) : [];
@@ -9826,10 +10099,30 @@
     rec.focusId = selected.length ? String(selected[0]) : (flat[0] ? flat[0].id : "");
     var head = el("div", {class: "pui-tree-head"});
     head.appendChild(el("h4", {text: label}));
-    head.appendChild(el("span", {class: "pui-tree-count", text: (value.roots || []).length + " root" + ((value.roots || []).length === 1 ? "" : "s")}));
+    var count = el("span", {class: "pui-tree-count", role: "status", "aria-live": "polite", text: (value.roots || []).length + " root" + ((value.roots || []).length === 1 ? "" : "s")});
+    head.appendChild(count);
+    rec.count = count;
     root.appendChild(head);
+    if (options.filterable === true) {
+      var filterWrap = el("div", {class: "pui-tree-filter"});
+      var filterInput = el("input", {type: "search", class: "pui-tree-filter-input", "aria-label": String(options.filter_label || "Filter tree"), placeholder: String(options.filter_placeholder || "Filter…")});
+      filterInput.value = this.treeFilterText(rec);
+      filterInput.addEventListener("input", function () {
+        rec.filterText = filterInput.value;
+        if (options.filter_bind) self.setPath(String(options.filter_bind), rec.filterText, block);
+        self.treeRender(rec);
+      });
+      rec.filterInput = filterInput;
+      filterWrap.appendChild(filterInput);
+      root.appendChild(filterWrap);
+    }
     var tree = el("div", {class: "pui-tree-view", role: "tree", "aria-label": a11y.name || label, tabindex: "-1"});
+    if (options.multi !== false) tree.setAttribute("aria-multiselectable", "true");
     root.appendChild(tree);
+    var empty = el("p", {class: "pui-tree-empty", text: String(options.empty_filter_text || "No matching nodes.")});
+    empty.hidden = true;
+    root.appendChild(empty);
+    rec.empty = empty;
     rec.tree = tree;
     this.treeRender(rec);
     tree.addEventListener("keydown", function (event) { self.treeKeydown(rec, event); });
@@ -9843,10 +10136,156 @@
     return root;
   };
 
+  Renderer.prototype.treeFilterText = function (rec) {
+    var bind = String(rec.options.filter_bind || "");
+    if (bind) {
+      var value = typeof this.adapter.getValueFor === "function"
+        ? this.adapter.getValueFor(bind, rec.block)
+        : this.adapter.getValue(bind);
+      if (value !== undefined && value !== null) return String(value);
+    }
+    return rec.filterText === undefined ? String(rec.options.filter_text || "") : String(rec.filterText);
+  };
+
+  Renderer.prototype.treeDisplay = function (rec) {
+    var Tree = global.PupitreTree;
+    var query = this.treeFilterText(rec).trim();
+    if (!query || !Tree) return {tree: rec.value, expanded: rec.expanded, query: ""};
+    var tree = Tree.filterTree(rec.value, query);
+    var expanded = {};
+    Tree.allIds(tree).forEach(function (id) { expanded[id] = true; });
+    return {tree: tree, expanded: expanded, query: query};
+  };
+
+  Renderer.prototype.treeStructureSignature = function (roots) {
+    function walk(nodes) {
+      return (isArray(nodes) ? nodes : []).filter(isObject).map(function (node) {
+        return [String(node.id === undefined ? "" : node.id), walk(node.children)];
+      });
+    }
+    return JSON.stringify(walk(roots));
+  };
+
+  Renderer.prototype.treePaintSelection = function (rec) {
+    if (!rec) return;
+    Object.keys(rec.rows || {}).forEach(function (id) {
+      var row = rec.rows[id];
+      if (!row) return;
+      row.classList.toggle("is-selected", !!rec.selected[id]);
+      row.setAttribute("aria-selected", rec.selected[id] ? "true" : "false");
+    });
+  };
+
+  Renderer.prototype.treeSetPart = function (row, selector, className, value) {
+    if (!row) return;
+    var text = value === undefined || value === null ? "" : String(value);
+    var node = row.querySelector(selector);
+    if (!text) {
+      if (node) node.remove();
+      return;
+    }
+    if (!node) {
+      node = el("span", {class: className});
+      row.appendChild(node);
+    }
+    node.textContent = text;
+  };
+
+  Renderer.prototype.treePatchRow = function (rec, id) {
+    var Tree = global.PupitreTree;
+    var row = rec.rows[id];
+    var found = Tree && Tree.findNode(rec.value, id);
+    if (!row || !found) return;
+    var node = found.node;
+    var label = row.querySelector(".pui-tree-label");
+    if (label) label.textContent = String(node.label || id);
+    this.treeSetPart(row, ".pui-tree-kind", "pui-tree-kind", node.kind);
+    this.treeSetPart(row, ".pui-tree-badges", "pui-tree-badges", Tree.badgesText(node));
+    this.treeSetPart(row, ".pui-tree-status", "pui-tree-status", node.status === undefined ? "" : node.status);
+    this.treeSetPart(row, ".pui-tree-detail", "pui-tree-detail", node.detail);
+    var icon = row.querySelector(".pui-tree-icon");
+    if (node.icon) {
+      if (!icon) {
+        icon = el("span", {class: "pui-tree-icon", "aria-hidden": "true"});
+        var expander = row.querySelector(".pui-tree-expander, .pui-tree-spacer");
+        if (expander && expander.parentNode === row) row.insertBefore(icon, expander.nextSibling);
+        else row.insertBefore(icon, row.firstChild);
+      }
+      this.fillToolbarIcon(icon, this.toolbarIcon({icon: node.icon}));
+    } else if (icon) {
+      icon.remove();
+    }
+    if (node.tone) row.setAttribute("data-tone", String(node.tone));
+    else row.removeAttribute("data-tone");
+    row.classList.toggle("is-unselectable", node.selectable === false);
+    if (node.selectable === false) row.setAttribute("aria-disabled", "true");
+    else row.removeAttribute("aria-disabled");
+    var eye = row.querySelector(".pui-tree-visibility");
+    if (eye && node.visible !== undefined) {
+      eye.textContent = node.visible === false ? "○" : "◉";
+      eye.setAttribute("aria-pressed", node.visible === false ? "false" : "true");
+    }
+    var lock = row.querySelector(".pui-tree-lock");
+    if (lock && node.locked !== undefined) {
+      lock.textContent = node.locked === true ? "▣" : "▢";
+      lock.setAttribute("aria-pressed", node.locked === true ? "true" : "false");
+    }
+  };
+
+  /** Patch a tree from the host value without rebuilding when its node
+   * structure/labels/badges are unchanged. Selection/folds stay local
+   * (or come from their host binds); focus is preserved when it was in the
+   * tree. */
+  Renderer.prototype.treeRefresh = function (rec) {
+    if (!rec || !rec.tree) return;
+    var next = typeof this.adapter.getValueFor === "function"
+      ? this.adapter.getValueFor(rec.path, rec.block)
+      : this.adapter.getValue(rec.path);
+    if (!isObject(next)) return;
+    var structure = this.treeStructureSignature(next.roots || []);
+    var filterBefore = this.treeFilterText(rec);
+    if (structure !== rec.rootsSignature) {
+      rec.value = next;
+      rec.rootsSignature = structure;
+      this.treeRender(rec);
+      return;
+    }
+    rec.value = next;
+    rec.rootsSignature = structure;
+    var filterAfter = this.treeFilterText(rec);
+    if (filterBefore !== filterAfter) {
+      if (rec.filterInput) rec.filterInput.value = filterAfter;
+      this.treeRender(rec);
+      return;
+    }
+    var self = this;
+    Object.keys(rec.rows || {}).forEach(function (id) { self.treePatchRow(rec, id); });
+    this.treeSelectionRefresh(rec);
+    this.treeUpdateCount(rec);
+  };
+
+  Renderer.prototype.treeUpdateCount = function (rec) {
+    var self = this;
+    if (!rec || !rec.count) return;
+    var display = this.treeDisplay(rec);
+    var total = (rec.value.roots || []).length;
+    var shown = (display.tree.roots || []).length;
+    var customCount = "";
+    if (rec.options.count_bind && !display.query) {
+      try {
+        var boundCount = typeof self.adapter.getValueFor === "function" ? self.adapter.getValueFor(String(rec.options.count_bind), rec.block) : self.adapter.getValue(String(rec.options.count_bind));
+        if (boundCount !== undefined && boundCount !== null) customCount = String(boundCount);
+      } catch (error) { customCount = ""; }
+    }
+    rec.count.textContent = customCount || (display.query ? (shown + " / " + total + " root" + (total === 1 ? "" : "s")) : (total + " root" + (total === 1 ? "" : "s")));
+  };
+
   Renderer.prototype.treeRender = function (rec) {
     var self = this;
     var Tree = global.PupitreTree;
     if (!Tree || !rec || !rec.tree) return;
+    var display = this.treeDisplay(rec);
+    if (rec.filterInput && typeof document !== "undefined" && document.activeElement !== rec.filterInput) rec.filterInput.value = this.treeFilterText(rec);
     rec.tree.textContent = "";
     rec.rows = {};
     var labels = isObject(rec.options.labels) ? rec.options.labels : {};
@@ -9858,9 +10297,11 @@
         if (!isObject(node)) return;
         var id = String(node.id === undefined ? "" : node.id);
         var children = isArray(node.children) ? node.children : [];
-        var isExpanded = children.length > 0 && !!rec.expanded[id];
-        var row = el("div", {class: "pui-tree-row" + (rec.selected[id] ? " is-selected" : ""), role: "treeitem", "data-node-id": id,
+        var isExpanded = children.length > 0 && !!display.expanded[id];
+        var row = el("div", {class: "pui-tree-row" + (rec.selected[id] ? " is-selected" : "") + (node.selectable === false ? " is-unselectable" : ""), role: "treeitem", "data-node-id": id,
           "aria-posinset": String(index + 1), "aria-setsize": String(nodes.length)});
+        if (node.tone) row.setAttribute("data-tone", String(node.tone));
+        if (node.selectable === false) row.setAttribute("aria-disabled", "true");
         row.depth = 0;
         row.setAttribute("aria-level", "1");
         if (children.length) row.setAttribute("aria-expanded", isExpanded ? "true" : "false");
@@ -9874,8 +10315,15 @@
         } else {
           row.appendChild(el("span", {class: "pui-tree-spacer", "aria-hidden": "true"}));
         }
-        var labelSpan = el("span", {class: "pui-tree-label", text: String(node.label || id)});
-        row.appendChild(labelSpan);
+        if (node.icon) {
+          var iconEl = el("span", {class: "pui-tree-icon", "aria-hidden": "true"});
+          self.fillToolbarIcon(iconEl, self.toolbarIcon({icon: node.icon}));
+          row.appendChild(iconEl);
+        }
+        var labelWrap = el("span", {class: "pui-tree-label-wrap"});
+        labelWrap.appendChild(el("span", {class: "pui-tree-label", text: String(node.label || id)}));
+        if (node.detail) labelWrap.appendChild(el("span", {class: "pui-tree-detail", text: String(node.detail)}));
+        row.appendChild(labelWrap);
         if (node.kind) row.appendChild(el("span", {class: "pui-tree-kind", text: String(node.kind)}));
         var badgeText = Tree.badgesText(node);
         if (badgeText) row.appendChild(el("span", {class: "pui-tree-badges", text: badgeText}));
@@ -9889,17 +10337,21 @@
           eye.tabIndex = -1;
           eye.addEventListener("click", function (event) { if (event.stopPropagation) event.stopPropagation(); self.treeRowAction(rec, id, {op: "tree.visibility", visible: !visible}); });
           row.appendChild(eye);
-          var lock = el("button", {type: "button", class: "pui-tree-row-action pui-tree-lock", text: locked ? "▣" : "▢"});
-          lock.setAttribute("aria-label", (locked ? text("unlock", "Unlock") : text("lock", "Lock")) + " " + String(node.label || id));
-          lock.setAttribute("aria-pressed", locked ? "true" : "false");
-          lock.tabIndex = -1;
-          lock.addEventListener("click", function (event) { if (event.stopPropagation) event.stopPropagation(); self.treeRowAction(rec, id, {op: "tree.lock", locked: !locked}); });
-          row.appendChild(lock);
+          // A host with no lock bit can hide the lock affordance without
+          // losing the visibility chrome (`tree_options.lock:false`).
+          if (rec.options.lock !== false) {
+            var lock = el("button", {type: "button", class: "pui-tree-row-action pui-tree-lock", text: locked ? "▣" : "▢"});
+            lock.setAttribute("aria-label", (locked ? text("unlock", "Unlock") : text("lock", "Lock")) + " " + String(node.label || id));
+            lock.setAttribute("aria-pressed", locked ? "true" : "false");
+            lock.tabIndex = -1;
+            lock.addEventListener("click", function (event) { if (event.stopPropagation) event.stopPropagation(); self.treeRowAction(rec, id, {op: "tree.lock", locked: !locked}); });
+            row.appendChild(lock);
+          }
         }
-        row.addEventListener("click", function (event) { self.treeSelect(rec, id, !!(event.ctrlKey || event.metaKey || event.shiftKey)); });
+        row.addEventListener("click", function (event) { self.treeSelect(rec, id, !!(event.ctrlKey || event.metaKey), !!event.shiftKey); });
         row.addEventListener("dblclick", function (event) { if (event.preventDefault) event.preventDefault(); self.treeStartRename(rec, id); });
         row.addEventListener("focus", function () { rec.focusId = id; });
-        if (rec.options.drag !== false && !rec.block.readonly) {
+        if (rec.options.drag !== false && !rec.block.readonly && node.draggable !== false) {
           row.draggable = true;
           row.addEventListener("dragstart", function (event) {
             rec.dragId = id;
@@ -9956,8 +10408,14 @@
       });
       return group;
     };
-    var group = makeRows(rec.value.roots);
+    var group = makeRows(display.tree.roots);
     if (group) rec.tree.appendChild(group);
+    if (rec.empty) {
+      var total = (rec.value.roots || []).length;
+      rec.empty.hidden = total === 0 || (display.tree.roots || []).length > 0;
+      rec.empty.textContent = display.query ? String(rec.options.empty_filter_text || "No matching nodes.") : String(rec.options.empty_text || "No nodes.");
+    }
+    this.treeUpdateCount(rec);
     if (rec.shouldFocus && rec.rows[rec.focusId]) {
       rec.shouldFocus = false;
       if (rec.rows[rec.focusId].focus) rec.rows[rec.focusId].focus();
@@ -9977,21 +10435,50 @@
     });
   };
 
-  Renderer.prototype.treeSelect = function (rec, id, additive) {
+  Renderer.prototype.treeVisibleIds = function (rec) {
+    return Object.keys(rec && rec.rows || {});
+  };
+
+  Renderer.prototype.treeSelect = function (rec, id, additive, range) {
     if (!rec || !rec.value) return false;
-    if (additive) {
-      if (rec.selected[id]) delete rec.selected[id]; else rec.selected[id] = true;
+    var Tree = global.PupitreTree;
+    var found = Tree ? Tree.findNode(rec.value, id) : null;
+    if (found && found.node && found.node.selectable === false) return false;
+    var next = Object.keys(rec.selected);
+    if (range && rec.anchorId) {
+      var visible = this.treeVisibleIds(rec);
+      var from = visible.indexOf(String(rec.anchorId));
+      var to = visible.indexOf(String(id));
+      if (from >= 0 && to >= 0) {
+        if (from > to) { var swap = from; from = to; to = swap; }
+        var rangeIds = visible.slice(from, to + 1);
+        if (additive) rangeIds.forEach(function (rangeId) { if (next.indexOf(rangeId) < 0) next.push(rangeId); });
+        else next = rangeIds;
+      }
+    } else if (additive) {
+      var index = next.indexOf(String(id));
+      if (index >= 0) next.splice(index, 1);
+      else next.push(String(id));
     } else {
-      rec.selected = {};
-      rec.selected[id] = true;
+      next = [String(id)];
     }
-    rec.focusId = id;
+    if (rec.options.multi === false && next.length > 1) next = [String(id)];
+    rec.selected = {};
+    next.forEach(function (selectedId) { rec.selected[selectedId] = true; });
+    rec.focusId = String(id);
+    if (!range) rec.anchorId = String(id);
     var ids = Object.keys(rec.selected);
     this.writeTree(rec, {op: "tree.select", id: id, ids: ids}, !rec.selectionPath);
-    if (rec.selectionPath) this.writeSelection(rec, {ids: ids, active: id}, "tree", String(rec.value && rec.value.label || ""));
-    rec.shouldFocus = true;
-    this.treeRender(rec);
+    if (rec.selectionPath) this.writeSelection(rec, {ids: ids, active: String(id)}, "tree", String(rec.value && rec.value.label || ""));
+    this.treePaintSelection(rec);
+    this.treeFocusRows(rec);
     return true;
+  };
+
+  Renderer.prototype.treeFocusRows = function (rec) {
+    Object.keys(rec.rows || {}).forEach(function (id) {
+      if (rec.rows[id]) rec.rows[id].tabIndex = rec.focusId === id ? 0 : -1;
+    });
   };
 
   Renderer.prototype.treeToggle = function (rec, id) {
@@ -10074,7 +10561,8 @@
     if (rec.renaming) return;
     var activeRow = document.activeElement && document.activeElement.closest ? document.activeElement.closest("[data-node-id]") : null;
     if (activeRow) rec.focusId = activeRow.getAttribute("data-node-id");
-    var flat = Tree.flattenTree(rec.value, rec.expanded);
+    var display = this.treeDisplay(rec);
+    var flat = Tree.flattenTree(display.tree, display.expanded);
     var index = flat.findIndex(function (entry) { return entry.id === rec.focusId; });
     if (index < 0) index = 0;
     var current = flat[index];
@@ -10114,7 +10602,7 @@
       else if (current.parentId) focusAt(flat.find(function (entry) { return entry.id === String(current.parentId); }));
       return;
     }
-    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); this.treeSelect(rec, rec.focusId, false); return; }
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); this.treeSelect(rec, rec.focusId, !!(event.ctrlKey || event.metaKey), !!event.shiftKey); return; }
     if (event.key === "F2") { event.preventDefault(); this.treeStartRename(rec, rec.focusId); return; }
     if (event.key === "F10" && event.shiftKey) { event.preventDefault(); this.treeOpenMenu(rec, rec.focusId); return; }
   };
@@ -10187,6 +10675,9 @@
   };
 
   Renderer.prototype.treeRowAction = function (rec, id, intent) {
+    // Row chrome acts on a specific node; include it in the host intent so
+    // an adapter can map the action without diffing the whole tree value.
+    intent = Object.assign({}, intent, {id: id, nodeId: id});
     if (typeof this.adapter.treeAction === "function") {
       try { this.adapter.treeAction(intent, rec.value, rec.block); }
       catch (error) { this.adapter.announce("error", "Tree action failed: " + String(error && error.message || error)); return false; }
@@ -10224,6 +10715,2346 @@
     rec.menu = menu;
     if (menu.querySelector) { var first = menu.querySelector("button"); if (first && first.focus) first.focus(); }
     return true;
+  };
+
+
+  /** Selection-aware shared-parameter inspector. The host supplies the schema;
+   * PUI resolves values across the selection and fans writes out. */
+  Renderer.prototype.buildInspector = function (block) {
+    var self = this;
+    var Inspector = global.PupitreInspector;
+    var label = String(block.label || block.id || "Inspector");
+    if (!Inspector) return el("p", {class: "pui-missing", text: "(inspector model PupitreInspector is not loaded)"});
+    var a11y = isObject(block.a11y) ? block.a11y : {};
+    var root = el("section", {class: "pui-inspector", "data-pui-inspector": String(block.bind || block.id || ""), role: String(a11y.role || "group")});
+    if (a11y.name || label) root.setAttribute("aria-label", String(a11y.name || label));
+    var rec = {
+      block: block, root: root,
+      path: String(block.bind || ""),
+      selectionPath: String(block.selection_bind || ""),
+      selection: {ids: [], active: "", kind: "", label: ""},
+      schema: {groups: [], fields: []},
+      signature: "", fieldRecords: [], head: null, fieldsRoot: null, actionsRoot: null
+    };
+    this.inspectorRecords.push(rec);
+    if (rec.selectionPath) {
+      this.selectionRecords.push({owner: rec, refresh: function () { self.inspectorSelectionRefresh(rec); }});
+    }
+    this.inspectorRender(rec);
+    return root;
+  };
+
+  Renderer.prototype.inspectorRead = function (rec) {
+    var Inspector = global.PupitreInspector;
+    if (!Inspector) return {selection: {ids: [], active: "", kind: "", label: ""}, schema: {groups: [], fields: []}};
+    var selection = rec.selectionPath
+      ? this.readSelection(rec.selectionPath, rec.block)
+      : {ids: isArray(rec.block.selection) ? rec.block.selection.map(String) : [], active: "", kind: "", label: ""};
+    var schema;
+    if (rec.path) {
+      schema = typeof this.adapter.getValueFor === "function"
+        ? this.adapter.getValueFor(rec.path, rec.block)
+        : this.adapter.getValue(rec.path);
+    }
+    if (!isObject(schema)) {
+      schema = {
+        title: rec.block.label,
+        subtitle: rec.block.subtitle,
+        status: rec.block.status,
+        groups: rec.block.groups,
+        fields: rec.block.fields,
+        actions: rec.block.actions,
+        mixed: rec.block.mixed
+      };
+    }
+    return {selection: selection, schema: Inspector.normalizeSchema(schema)};
+  };
+
+  Renderer.prototype.inspectorStructuralSignature = function (rec, read) {
+    var schema = read.schema;
+    return JSON.stringify({
+      ids: read.selection.ids,
+      active: read.selection.active,
+      groups: schema.groups,
+      fields: schema.fields,
+      actions: schema.actions || rec.block.actions || [],
+      mixed: schema.mixed || []
+    });
+  };
+
+  Renderer.prototype.inspectorRender = function (rec) {
+    var self = this;
+    var Inspector = global.PupitreInspector;
+    if (!rec || !rec.root || !Inspector) return;
+    var read = this.inspectorRead(rec);
+    rec.selection = read.selection;
+    rec.schema = read.schema;
+    rec.signature = this.inspectorStructuralSignature(rec, read);
+    var active = typeof document !== "undefined" && rec.root.contains && document.activeElement && rec.root.contains(document.activeElement) ? document.activeElement : null;
+    var focusPath = active && active.closest ? active.closest("[data-pui-path]") : null;
+    var focusValue = focusPath ? focusPath.getAttribute("data-pui-path") : "";
+    (rec.fieldRecords || []).forEach(function (fieldRec) {
+      var index = self.records.indexOf(fieldRec);
+      if (index >= 0) self.records.splice(index, 1);
+    });
+    (rec.actionRecords || []).forEach(function (actionRec) {
+      var index = self.actions.indexOf(actionRec);
+      if (index >= 0) self.actions.splice(index, 1);
+    });
+    rec.root.textContent = "";
+    rec.fieldRecords = [];
+    rec.actionRecords = [];
+    rec.fieldsRoot = null;
+    rec.actionsRoot = null;
+    rec.head = null;
+    var ids = read.selection.ids || [];
+    if (!ids.length) {
+      var empty = isObject(rec.block.empty) ? rec.block.empty : (isObject(read.schema.empty) ? read.schema.empty : {kind: "note", text: "Select one or more objects."});
+      rec.root.appendChild(this.buildBlock(empty, {section: {id: String(rec.block.id || "inspector")}}));
+      return;
+    }
+    var head = el("div", {class: "pui-inspector-head"});
+    var title = el("h4", {class: "pui-inspector-title"});
+    var subtitle = el("p", {class: "pui-inspector-subtitle"});
+    var status = el("span", {class: "pui-inspector-status", role: "status", "aria-live": "polite"});
+    head.appendChild(title);
+    head.appendChild(subtitle);
+    head.appendChild(status);
+    rec.head = {title: title, subtitle: subtitle, status: status};
+    rec.root.appendChild(head);
+    var columns = Math.max(1, Math.min(4, Number(read.schema.columns) || Number(rec.block.columns) || 1));
+    var fieldsRoot = el("div", {class: "pui-inspector-fields"});
+    fieldsRoot.style.setProperty("--pui-columns", String(columns));
+    rec.fieldsRoot = fieldsRoot;
+    rec.root.appendChild(fieldsRoot);
+
+    var groups = isArray(read.schema.groups) ? read.schema.groups : [];
+    var byGroup = {};
+    read.schema.fields.forEach(function (field) {
+      var key = field.group ? String(field.group) : "";
+      (byGroup[key] || (byGroup[key] = [])).push(field);
+    });
+    var emitted = {};
+    groups.forEach(function (group) {
+      var id = String(group.id || group.label || "");
+      if (!id || emitted[id] || !byGroup[id]) return;
+      emitted[id] = true;
+      var section = el("section", {class: "pui-inspector-group"});
+      section.appendChild(el("h4", {text: String(group.label || id)}));
+      var grid = el("div", {class: "pui-fields"});
+      grid.style.setProperty("--pui-columns", String(columns));
+      byGroup[id].forEach(function (field) { self.inspectorBuildField(rec, field, grid); });
+      section.appendChild(grid);
+      fieldsRoot.appendChild(section);
+    });
+    if (byGroup[""]) {
+      var loose = el("div", {class: "pui-fields"});
+      loose.style.setProperty("--pui-columns", String(columns));
+      byGroup[""].forEach(function (field) { self.inspectorBuildField(rec, field, loose); });
+      fieldsRoot.appendChild(loose);
+    }
+    var remaining = Object.keys(byGroup).filter(function (key) { return key && !emitted[key]; });
+    remaining.forEach(function (key) {
+      var section = el("section", {class: "pui-inspector-group"});
+      section.appendChild(el("h4", {text: key}));
+      var grid = el("div", {class: "pui-fields"});
+      grid.style.setProperty("--pui-columns", String(columns));
+      byGroup[key].forEach(function (field) { self.inspectorBuildField(rec, field, grid); });
+      section.appendChild(grid);
+      fieldsRoot.appendChild(section);
+    });
+
+    var actions = isArray(read.schema.actions) ? read.schema.actions : (isArray(rec.block.actions) ? rec.block.actions : []);
+    if (actions.length) {
+      var context = {selection: ids.slice(), active: read.selection.active || ids[0], kind: read.selection.kind || ""};
+      var items = actions.map(function (item) {
+        var copy = Object.assign({}, item);
+        copy.args = Object.assign({}, isObject(item.args) ? item.args : {}, context);
+        return copy;
+      });
+      var beforeActions = this.actions.length;
+      rec.actionsRoot = this.buildActions(items, "inspector");
+      rec.actionRecords = this.actions.slice(beforeActions);
+      rec.root.appendChild(rec.actionsRoot);
+    }
+    this.inspectorUpdateHead(rec, read);
+    if (focusValue) {
+      var candidates = rec.root.querySelectorAll("[data-pui-path]");
+      for (var i = 0; i < candidates.length; i += 1) {
+        if (candidates[i].getAttribute("data-pui-path") === focusValue) {
+          var target = candidates[i].querySelector ? candidates[i].querySelector("input, button, select, textarea, [tabindex]") : null;
+          var focusTarget = target || candidates[i];
+          if (focusTarget.focus) {
+            try { focusTarget.focus({preventScroll: true}); } catch (error) { try { focusTarget.focus(); } catch (error2) { /* ignore */ } }
+          }
+          break;
+        }
+      }
+    }
+  };
+
+  Renderer.prototype.inspectorBuildField = function (rec, field, container) {
+    var Inspector = global.PupitreInspector;
+    if (!Inspector || !isObject(field) || !field.bind) return null;
+    var ids = rec.selection.ids || [];
+    var active = rec.selection.active || ids[0] || "";
+    var resolved = Object.assign({}, field, {kind: field.kind || "field", bind: Inspector.resolveBind(field.bind, active)});
+    if (rec.block.readonly) resolved.readonly = true;
+    if (rec.block.disabled) resolved.disabled = true;
+    var before = this.records.length;
+    var node = this.buildBlock(resolved, {section: {id: String(rec.block.id || "inspector")}});
+    for (var i = before; i < this.records.length; i += 1) {
+      var record = this.records[i];
+      record.inspector = {
+        owner: rec,
+        field: field,
+        selection: rec.selection,
+        mode: Inspector.fieldMode(field),
+        mixed: isArray(rec.schema.mixed) ? rec.schema.mixed : []
+      };
+      rec.fieldRecords.push(record);
+    }
+    container.appendChild(node);
+    return node;
+  };
+
+  Renderer.prototype.inspectorUpdateHead = function (rec, read) {
+    if (!rec || !rec.head) return;
+    var schema = read.schema;
+    var title = schema.title || rec.block.label || "Inspector";
+    var subtitle = schema.subtitle || ((read.selection.ids || []).length + " selected");
+    var status = schema.status;
+    var statusText = "";
+    var statusLevel = "";
+    if (isObject(status)) {
+      statusText = String(status.text || status.message || status.state || "");
+      statusLevel = String(status.level || status.state || "");
+    } else if (status !== undefined && status !== null) statusText = String(status);
+    rec.head.title.textContent = title;
+    rec.head.subtitle.textContent = subtitle;
+    rec.head.subtitle.hidden = !subtitle;
+    rec.head.status.textContent = statusText;
+    rec.head.status.hidden = !statusText;
+    rec.head.status.setAttribute("data-tone", /fail|error|conflict/i.test(statusLevel + " " + statusText) ? "error" : /warn|stale|busy|pending/i.test(statusLevel + " " + statusText) ? "warning" : statusText ? "success" : "neutral");
+  };
+
+  Renderer.prototype.inspectorRefresh = function (rec) {
+    if (!rec || !rec.root) return;
+    var read = this.inspectorRead(rec);
+    var signature = this.inspectorStructuralSignature(rec, read);
+    if (signature !== rec.signature) {
+      this.inspectorRender(rec);
+      return;
+    }
+    rec.selection = read.selection;
+    rec.schema = read.schema;
+    (rec.fieldRecords || []).forEach(function (fieldRec) {
+      if (fieldRec.inspector) {
+        fieldRec.inspector.selection = read.selection;
+        fieldRec.inspector.mixed = isArray(read.schema.mixed) ? read.schema.mixed : [];
+      }
+    });
+    this.inspectorUpdateHead(rec, read);
+  };
+
+  Renderer.prototype.inspectorSelectionRefresh = function (rec) {
+    if (!rec || this._inspectorApplying) return;
+    this._inspectorApplying = true;
+    try {
+      this.inspectorRefresh(rec);
+      this.apply();
+    } finally {
+      this._inspectorApplying = false;
+    }
+  };
+
+  Renderer.prototype.inspectorValue = function (rec) {
+    var Inspector = global.PupitreInspector;
+    var context = rec && rec.inspector;
+    if (!Inspector || !context) return undefined;
+    var self = this;
+    var read = function (path) {
+      return typeof self.adapter.getValueFor === "function"
+        ? self.adapter.getValueFor(path, rec.block)
+        : self.adapter.getValue(path);
+    };
+    var result = Inspector.readField(context.field, context.selection, read, context.mixed);
+    rec.inspector.mixedValue = !!result.mixed;
+    rec.inspector.paths = result.paths;
+    return result.value;
+  };
+
+  Renderer.prototype.inspectorWrite = function (rec, value) {
+    var Inspector = global.PupitreInspector;
+    var context = rec && rec.inspector;
+    if (!Inspector || !context) return false;
+    var paths = Inspector.fieldPaths(context.field, context.selection);
+    if (!paths.length) return false;
+    var values = {};
+    paths.forEach(function (path) { values[path] = value; });
+    var result;
+    if (typeof this.adapter.beginTransaction === "function") {
+      try { var token = this.adapter.beginTransaction("inspector", {paths: paths}); if (token !== undefined) rec.inspector.transaction = token; } catch (error) { /* host transaction */ }
+    }
+    try {
+      if (typeof this.adapter.setValues === "function") {
+        result = this.adapter.setValues(values);
+      } else {
+        result = true;
+        for (var i = 0; i < paths.length; i += 1) {
+          var one = this.setPath(paths[i], value, rec.block);
+          if (one === false) result = false;
+        }
+      }
+    } catch (error) {
+      this.adapter.announce("error", "Inspector write failed: " + String(error && error.message || error));
+      result = false;
+    }
+    this.trackHostWrite(result, paths[0]);
+    if (rec.inspector.transaction !== undefined && rec.inspector.transaction !== null) {
+      var commit = result === false ? this.adapter.abortTransaction : this.adapter.commitTransaction;
+      if (typeof commit === "function") {
+        try { commit.call(this.adapter, rec.inspector.transaction); } catch (error) { /* host transaction */ }
+      }
+      rec.inspector.transaction = null;
+    }
+    this.apply();
+    return result !== false;
+  };
+
+  /* --------------------------------------------------------------- layers */
+
+  /** Raw host value for a layer stack. Accepts an array or `{layers:[...]}`. */
+  Renderer.prototype.layersRaw = function (block) {
+    var path = String(block && block.bind || "");
+    var raw;
+    if (typeof this.adapter.getCollection === "function") {
+      raw = this.adapter.getCollection(path, block);
+    }
+    if (raw === undefined || raw === null) {
+      raw = typeof this.adapter.getValueFor === "function"
+        ? this.adapter.getValueFor(path, block)
+        : this.adapter.getValue(path);
+    }
+    return raw;
+  };
+
+  Renderer.prototype.layersRows = function (block) {
+    var raw = this.layersRaw(block);
+    if (isArray(raw)) return raw;
+    if (isObject(raw) && isArray(raw.layers)) return raw.layers;
+    if (isObject(raw) && isArray(raw.items)) return raw.items;
+    return [];
+  };
+
+  Renderer.prototype.layersOptions = function (block) {
+    var options = isObject(block && block.layer_options) ? block.layer_options : {};
+    var label = function (value) {
+      var text = String(value);
+      return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+    };
+    var fit = isArray(options.fit_options) && options.fit_options.length
+      ? options.fit_options.map(function (value) {
+          return isObject(value) ? {value: value.value, label: value.label || label(value.value)} : {value: value, label: label(value)};
+        })
+      : [{value: "contain", label: "Contain"}, {value: "cover", label: "Cover"}, {value: "stretch", label: "Stretch"}];
+    return {
+      key: String(block.row_key || options.key || "id"),
+      titleKey: String(options.title_key || "label"),
+      subtitleKey: String(options.subtitle_key || "source"),
+      badgeKey: String(options.badge_key || "kind"),
+      visibleKey: String(options.visible_key || "visible"),
+      opacityKey: String(options.opacity_key || "opacity"),
+      fitKey: String(options.fit_key || "fit"),
+      thumbKey: String(options.thumb_key || "thumb"),
+      fit: fit,
+      min: options.min === undefined ? 0 : Number(options.min),
+      max: options.max === undefined ? 100 : Number(options.max),
+      step: options.step === undefined ? 1 : Number(options.step),
+      count: options.count !== false,
+      order: String(options.order || "front")
+    };
+  };
+
+  Renderer.prototype.layersKey = function (options, row, index) {
+    if (isObject(row) && row[options.key] !== undefined && row[options.key] !== null) return String(row[options.key]);
+    return String(index);
+  };
+
+  Renderer.prototype.layersDisplay = function (options, row, key) {
+    var value = function (name) {
+      return isObject(row) && row[name] !== undefined && row[name] !== null ? row[name] : "";
+    };
+    return {
+      title: String(value(options.titleKey) || key),
+      subtitle: String(value(options.subtitleKey) || ""),
+      badge: String(value(options.badgeKey) || ""),
+      thumb: String(value(options.thumbKey) || ""),
+      visible: value(options.visibleKey) !== false,
+      opacity: value(options.opacityKey),
+      fit: String(value(options.fitKey) || "")
+    };
+  };
+
+  Renderer.prototype.layersSafeThumb = function (url) {
+    var value = String(url || "");
+    return /^(https?:\/\/|\/|data:image\/)/i.test(value) ? value : "";
+  };
+
+  Renderer.prototype.layersRead = function (block) {
+    var rows = this.layersRows(block);
+    var options = this.layersOptions(block);
+    var keys = rows.map(function (row, index) { return this.layersKey(options, row, index); }, this);
+    var selection = this.readSelection(String(block && block.selection_bind || ""), block);
+    var ids = (selection.ids || []).filter(function (id) { return keys.indexOf(String(id)) >= 0; });
+    var active = ids.indexOf(String(selection.active || "")) >= 0 ? String(selection.active) : (ids[0] || "");
+    return {rows: rows, keys: keys, ids: ids, active: active};
+  };
+
+  Renderer.prototype.layersSignature = function (rows, options) {
+    return rows.map(function (row, index) {
+      var key = this.layersKey(options, row, index);
+      var display = this.layersDisplay(options, row, key);
+      return [key, display.title, display.subtitle, display.badge, display.thumb].join("\u001f");
+    }, this).join("\u001e");
+  };
+
+  Renderer.prototype.layersApplySelection = function (rec) {
+    var ids = rec.selection.ids || [];
+    var active = rec.selection.active || "";
+    rec.keys.forEach(function (key) {
+      var row = rec.rowRecords[key];
+      if (!row) return;
+      var selected = ids.indexOf(key) >= 0;
+      row.element.classList.toggle("is-selected", selected);
+      row.element.classList.toggle("is-active", key === active);
+      if (row.select) row.select.setAttribute("aria-pressed", selected ? "true" : "false");
+    });
+  };
+
+  Renderer.prototype.layersSelect = function (rec, key, event) {
+    var ids = (rec.selection.ids || []).slice();
+    var anchor = rec.anchor || rec.selection.active || key;
+    var additive = !!(event && (event.ctrlKey || event.metaKey));
+    var range = !!(event && event.shiftKey);
+    if (range) {
+      var from = rec.keys.indexOf(anchor);
+      var to = rec.keys.indexOf(key);
+      if (from >= 0 && to >= 0) {
+        ids = rec.keys.slice(Math.min(from, to), Math.max(from, to) + 1);
+      } else {
+        ids = [key];
+      }
+    } else if (additive) {
+      var at = ids.indexOf(key);
+      if (at >= 0) ids.splice(at, 1);
+      else ids.push(key);
+    } else {
+      ids = [key];
+    }
+    if (!ids.length) ids = [];
+    var active = ids.indexOf(key) >= 0 ? key : (ids[0] || "");
+    rec.selection = {ids: ids, active: active};
+    rec.anchor = key;
+    this.layersApplySelection(rec);
+    var display = this.layersDisplay(rec.options, rec.rowsValue[rec.keys.indexOf(key)] || {}, key);
+    this.writeSelection(rec, {ids: ids, active: active}, "layer", display.title);
+  };
+
+  Renderer.prototype.layersSelectionRefresh = function (rec) {
+    if (!rec || !rec.list) return;
+    var read = this.layersRead(rec.block);
+    rec.selection = {ids: read.ids, active: read.active};
+    this.layersApplySelection(rec);
+  };
+
+  Renderer.prototype.layersWrite = function (rec, intent) {
+    var path = String(rec.path || "");
+    var result;
+    if (typeof this.adapter.layersAction === "function") {
+      try {
+        result = this.adapter.layersAction(intent, rec.rowsValue, rec.block);
+      } catch (error) {
+        this.adapter.announce("error", "Layer action failed: " + String(error && error.message || error));
+        return false;
+      }
+      this.trackHostWrite(result, path);
+      return result !== false;
+    }
+    // Prototype fallback: mutate the bound host value. Production hosts
+    // implement layersAction because layer values are usually tree paths.
+    var raw = this.layersRaw(rec.block);
+    var rows = isArray(raw) ? raw.slice() : (isObject(raw) && isArray(raw.layers) ? raw.layers.slice() : null);
+    if (!rows) return false;
+    var options = this.layersOptions(rec.block);
+    var index = rec.keys.indexOf(String(intent.id || ""));
+    if (intent.op === "layer.move") {
+      var from = Number(intent.from);
+      var to = Number(intent.to);
+      if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || from >= rows.length || to < 0 || to >= rows.length) return false;
+      var moved = rows.splice(from, 1)[0];
+      rows.splice(to, 0, moved);
+    } else {
+      if (index < 0 || index >= rows.length || !isObject(rows[index])) return false;
+      if (intent.op === "layer.visible") rows[index][options.visibleKey] = intent.visible !== false;
+      else if (intent.op === "layer.opacity") rows[index][options.opacityKey] = Number(intent.value);
+      else if (intent.op === "layer.fit") rows[index][options.fitKey] = String(intent.value);
+      else return false;
+    }
+    var next = isArray(raw) ? rows : Object.assign({}, raw, {layers: rows});
+    var write = this.setPath(path, next, rec.block);
+    this.trackHostWrite(write, path);
+    if (write !== false) this.layersRefresh(rec);
+    return write !== false;
+  };
+
+  Renderer.prototype.layersMove = function (rec, ids, to) {
+    var moving = (ids || []).map(String);
+    if (!moving.length) return false;
+    var from = rec.keys.indexOf(moving[0]);
+    if (from < 0) return false;
+    to = Number(to);
+    if (!Number.isFinite(to)) to = from;
+    to = Math.max(0, Math.min(rec.keys.length - 1, to));
+    if (to === from) return true;
+    var ok = this.layersWrite(rec, {op: "layer.move", ids: moving, from: from, to: to});
+    rec.dragTo = null;
+    return ok;
+  };
+
+  Renderer.prototype.layersRender = function (rec, rows) {
+    var self = this;
+    var options = rec.options;
+    var keys = rows.map(function (row, index) { return self.layersKey(options, row, index); });
+    var focusKey = "";
+    try {
+      var active = document.activeElement && document.activeElement.closest
+        ? document.activeElement.closest("[data-pui-layer-id]") : null;
+      if (active) focusKey = String(active.getAttribute("data-pui-layer-id") || "");
+    } catch (error) { focusKey = ""; }
+    rec.list.textContent = "";
+    rec.rowRecords = {};
+    rec.rowsValue = rows;
+    rec.keys = keys;
+    rec.signature = this.layersSignature(rows, options);
+    var count = 0;
+    rows.forEach(function (row, index) {
+      var key = keys[index];
+      var display = self.layersDisplay(options, row, key);
+      var item = el("li", {class: "pui-layer", role: "listitem", "data-pui-layer-id": key});
+      item.classList.toggle("is-hidden", display.visible === false);
+      var main = el("div", {class: "pui-layer-main"});
+      if (rec.reorder) {
+        var grip = el("span", {class: "pui-layer-grip", "aria-hidden": "true", draggable: "true", text: "⠿", title: "Drag to reorder; Alt+Arrow moves"});
+        main.appendChild(grip);
+      }
+      var thumb = self.layersSafeThumb(display.thumb);
+      if (thumb) {
+        var img = el("img", {class: "pui-layer-thumb", src: thumb, alt: "", loading: "lazy"});
+        img.addEventListener("error", function () { img.hidden = true; });
+        main.appendChild(img);
+      }
+      var select = el("button", {type: "button", class: "pui-layer-select", "data-pui-layer-select": key, "aria-pressed": "false", "aria-keyshortcuts": "ArrowUp ArrowDown Alt+ArrowUp Alt+ArrowDown"});
+      select.appendChild(el("span", {class: "pui-layer-title", text: display.title}));
+      if (display.subtitle) select.appendChild(el("span", {class: "pui-layer-subtitle", text: display.subtitle}));
+      main.appendChild(select);
+      if (display.badge) main.appendChild(el("span", {class: "pui-layer-badge", text: display.badge}));
+      var visible = null;
+      if (isObject(row) && row[options.visibleKey] !== undefined) {
+        var shown = display.visible !== false;
+        visible = el("button", {type: "button", class: "pui-layer-visibility", role: "switch", "aria-checked": shown ? "true" : "false", "aria-label": (shown ? "Hide " : "Show ") + display.title, text: shown ? "◉" : "○"});
+        visible.addEventListener("click", function (event) {
+          event.stopPropagation();
+          var next = visible.getAttribute("aria-checked") !== "true";
+          visible.setAttribute("aria-checked", next ? "true" : "false");
+          visible.textContent = next ? "◉" : "○";
+          visible.setAttribute("aria-label", (next ? "Hide " : "Show ") + display.title);
+          item.classList.toggle("is-hidden", !next);
+          self.layersWrite(rec, {op: "layer.visible", id: key, visible: next});
+        });
+        main.appendChild(visible);
+      }
+      item.appendChild(main);
+      var controls = el("div", {class: "pui-layer-controls"});
+      var opacity = null;
+      var opacityValue = null;
+      if (isObject(row) && row[options.opacityKey] !== undefined) {
+        var rawOpacity = Number(row[options.opacityKey]);
+        if (!Number.isFinite(rawOpacity)) rawOpacity = options.min;
+        var opacityWrap = el("label", {class: "pui-layer-control pui-layer-opacity"});
+        opacityWrap.appendChild(el("span", {class: "pui-layer-control-label", text: "Opacity"}));
+        opacity = el("input", {type: "range", min: options.min, max: options.max, step: options.step, value: rawOpacity, "aria-label": "Opacity for " + display.title});
+        opacityValue = el("output", {class: "pui-layer-value", text: String(rawOpacity)});
+        // A mixer fader must follow the pointer while it moves. Emit a
+        // frame-throttled live intent and one final intent with the start
+        // value so the host can coalesce undo history.
+        var opacityStart = null;
+        var opacityRaf = 0;
+        var opacityLive = function () {
+          opacityRaf = 0;
+          self.layersWrite(rec, {op: "layer.opacity", id: key, value: Number(opacity.value), live: true}, row);
+        };
+        var captureStart = function () {
+          if (opacityStart === null) opacityStart = Number(opacity.value);
+        };
+        opacity.addEventListener("pointerdown", captureStart);
+        opacity.addEventListener("focus", captureStart);
+        opacity.addEventListener("input", function () {
+          opacityValue.textContent = String(opacity.value);
+          if (!opacityRaf) opacityRaf = requestAnimationFrame(opacityLive);
+        });
+        opacity.addEventListener("change", function () {
+          if (opacityRaf) { cancelAnimationFrame(opacityRaf); opacityRaf = 0; }
+          self.layersWrite(rec, {
+            op: "layer.opacity",
+            id: key,
+            value: Number(opacity.value),
+            live: false,
+            from: opacityStart === null ? rawOpacity : opacityStart
+          });
+          opacityStart = null;
+        });
+        opacityWrap.appendChild(opacity);
+        opacityWrap.appendChild(opacityValue);
+        controls.appendChild(opacityWrap);
+      }
+      var fit = null;
+      if (isObject(row) && row[options.fitKey] !== undefined) {
+        var fitWrap = el("label", {class: "pui-layer-control pui-layer-fit"});
+        fitWrap.appendChild(el("span", {class: "pui-layer-control-label", text: "Fit"}));
+        fit = el("select", {"aria-label": "Fit for " + display.title});
+        options.fit.forEach(function (option) {
+          fit.appendChild(el("option", {value: option.value, text: option.label}));
+        });
+        fit.value = display.fit;
+        fit.addEventListener("change", function () {
+          self.layersWrite(rec, {op: "layer.fit", id: key, value: fit.value});
+        });
+        fitWrap.appendChild(fit);
+        controls.appendChild(fitWrap);
+      }
+      if (controls.childNodes.length) item.appendChild(controls);
+      select.addEventListener("click", function (event) { self.layersSelect(rec, key, event); });
+      select.addEventListener("keydown", function (event) {
+        var keyName = String(event.key || "");
+        if (keyName === "ArrowUp" || keyName === "ArrowDown" || keyName === "Home" || keyName === "End") {
+          event.preventDefault();
+          if (event.altKey) {
+            var from = rec.keys.indexOf(key);
+            var to = keyName === "Home" ? 0 : keyName === "End" ? rec.keys.length - 1 : from + (keyName === "ArrowUp" ? -1 : 1);
+            if (to >= 0 && to < rec.keys.length && to !== from) self.layersMove(rec, [key], to);
+            return;
+          }
+          var next = keyName === "Home" ? 0 : keyName === "End" ? rec.keys.length - 1 : rec.keys.indexOf(key) + (keyName === "ArrowUp" ? -1 : 1);
+          next = Math.max(0, Math.min(rec.keys.length - 1, next));
+          var nextRow = rec.rowRecords[rec.keys[next]];
+          if (nextRow && nextRow.select) nextRow.select.focus();
+        }
+      });
+      if (rec.reorder) {
+        grip.addEventListener("dragstart", function (event) {
+          rec.dragId = key;
+          item.classList.add("is-dragging");
+          if (event.dataTransfer) {
+            try { event.dataTransfer.setData("text/plain", key); } catch (error) { /* file/url only */ }
+          }
+        });
+        item.addEventListener("dragover", function (event) {
+          if (!rec.dragId || rec.dragId === key) return;
+          event.preventDefault();
+          var rect = item.getBoundingClientRect();
+          var after = event.clientY > rect.top + rect.height / 2;
+          rec.dragTo = rec.keys.filter(function (id) { return id !== rec.dragId; }).indexOf(key) + (after ? 1 : 0);
+          item.classList.toggle("is-drop-after", after);
+          item.classList.toggle("is-drop-before", !after);
+        });
+        item.addEventListener("dragleave", function () {
+          item.classList.remove("is-drop-before", "is-drop-after");
+        });
+        item.addEventListener("drop", function (event) {
+          event.preventDefault();
+          item.classList.remove("is-drop-before", "is-drop-after");
+          if (rec.dragId) self.layersMove(rec, [rec.dragId], rec.dragTo);
+        });
+        grip.addEventListener("dragend", function () {
+          item.classList.remove("is-dragging");
+          rec.dragId = null;
+          rec.dragTo = null;
+        });
+      }
+      rec.rowRecords[key] = {element: item, select: select, visible: visible, opacity: opacity, opacityValue: opacityValue, fit: fit, row: row, display: display};
+      rec.list.appendChild(item);
+      count += 1;
+    });
+    if (rec.count) rec.count.textContent = count + (count === 1 ? " layer" : " layers");
+    if (rec.empty) rec.empty.hidden = count > 0;
+    rec.list.hidden = count === 0;
+    this.layersApplySelection(rec);
+    if (focusKey && rec.rowRecords[focusKey] && rec.rowRecords[focusKey].select) {
+      try { rec.rowRecords[focusKey].select.focus({preventScroll: true}); } catch (error) { try { rec.rowRecords[focusKey].select.focus(); } catch (error2) { /* ignore */ } }
+    }
+  };
+
+  Renderer.prototype.layersRefresh = function (rec) {
+    if (!rec || !rec.list) return;
+    var rows = this.layersRows(rec.block);
+    var signature = this.layersSignature(rows, rec.options);
+    if (signature !== rec.signature) {
+      this.layersRender(rec, rows);
+      return;
+    }
+    rec.rowsValue = rows;
+    var read = this.layersRead(rec.block);
+    rec.selection = {ids: read.ids, active: read.active};
+    rows.forEach(function (row, index) {
+      var key = rec.keys[index];
+      var item = rec.rowRecords[key];
+      if (!item) return;
+      var display = this.layersDisplay(rec.options, row, key);
+      item.display = display;
+      item.row = row;
+      item.element.classList.toggle("is-hidden", display.visible === false);
+      if (item.visible) {
+        item.visible.setAttribute("aria-checked", display.visible !== false ? "true" : "false");
+        item.visible.textContent = display.visible !== false ? "◉" : "○";
+        item.visible.setAttribute("aria-label", (display.visible !== false ? "Hide " : "Show ") + display.title);
+      }
+      if (item.opacity && document.activeElement !== item.opacity) {
+        item.opacity.value = display.opacity === "" ? String(rec.options.min) : String(display.opacity);
+        if (item.opacityValue) item.opacityValue.textContent = String(item.opacity.value);
+      }
+      if (item.fit && document.activeElement !== item.fit) item.fit.value = display.fit;
+    }, this);
+    this.layersApplySelection(rec);
+  };
+
+  Renderer.prototype.buildLayers = function (block) {
+    var self = this;
+    var path = String(block.bind || "");
+    var label = String(block.label || block.id || "Layers");
+    var a11y = isObject(block.a11y) ? block.a11y : {};
+    var root = el("section", {class: "pui-layers", "data-pui-layers": path, role: String(a11y.role || "group")});
+    if (a11y.name || label) root.setAttribute("aria-label", String(a11y.name || label));
+    var rec = {
+      root: root, block: block, path: path,
+      list: el("div", {class: "pui-layer-list", role: "list"}),
+      head: null, count: null, empty: null,
+      rowsValue: [], keys: [], rowRecords: {}, selection: {ids: [], active: ""},
+      signature: "", anchor: "", dragId: null, dragTo: null,
+      reorder: block.reorder !== false,
+      options: this.layersOptions(block)
+    };
+    var options = rec.options;
+    if (label || options.count) {
+      rec.head = el("div", {class: "pui-layers-head"});
+      if (label) rec.head.appendChild(el("h4", {class: "pui-layers-title", text: label}));
+      if (options.count) rec.count = el("span", {class: "pui-layers-count", "aria-live": "polite"});
+      if (rec.count) rec.head.appendChild(rec.count);
+      root.appendChild(rec.head);
+    }
+    root.appendChild(rec.list);
+    rec.empty = block.empty && isObject(block.empty)
+      ? this.buildBlock(block.empty, {section: {id: String(block.id || "layers")}})
+      : el("p", {class: "pui-note", text: "No layers."});
+    root.appendChild(rec.empty);
+    if (isArray(block.actions) && block.actions.length) root.appendChild(this.buildActions(block.actions, "layers"));
+    this.layersRecords.push(rec);
+    if (block.selection_bind) {
+      this.selectionRecords.push({owner: rec, refresh: function () { self.layersSelectionRefresh(rec); }});
+    }
+    this.layersRender(rec, this.layersRows(block));
+    return root;
+  };
+
+  /* ---------------------------------------------------------------- rects */
+
+  Renderer.prototype.rectsValue = function (block) {
+    var path = String(block && block.bind || "");
+    var raw = typeof this.adapter.getValueFor === "function"
+      ? this.adapter.getValueFor(path, block)
+      : this.adapter.getValue(path);
+    if (isObject(raw) && isArray(raw.objects)) return raw;
+    if (isObject(raw) && isArray(raw.items)) return Object.assign({}, raw, {objects: raw.items});
+    return {width: 1280, height: 800, objects: []};
+  };
+
+  Renderer.prototype.rectsOptions = function (block) {
+    var options = isObject(block && block.rect_options) ? block.rect_options : {};
+    var grid = isObject(options.grid) ? options.grid : {};
+    return {
+      fitGuide: options.fit_guide !== false,
+      snap: options.snap !== false,
+      snapSize: options.snap_size === undefined ? 0.015 : Math.max(0, Number(options.snap_size) || 0),
+      minSize: options.min_size === undefined ? 0.02 : Math.max(0.001, Number(options.min_size) || 0.02),
+      aspectLock: options.aspect_lock !== false,
+      inactive: String(options.inactive || "dim"),
+      controls: options.controls !== false,
+      readout: options.readout !== false,
+      gridVisible: grid.visible !== false,
+      gridSize: Number(grid.size) || 10
+    };
+  };
+
+  Renderer.prototype.rectsSelection = function (block) {
+    var selection = this.readSelection(String(block && block.selection_bind || ""), block);
+    return selection;
+  };
+
+  Renderer.prototype.rectsRead = function (block) {
+    var value = this.rectsValue(block);
+    var objects = value.objects.map(function (object, index) {
+      var next = Object.assign({}, object);
+      next.id = next.id === undefined ? String(index) : String(next.id);
+      next.x = Number.isFinite(Number(next.x)) ? Number(next.x) : 0;
+      next.y = Number.isFinite(Number(next.y)) ? Number(next.y) : 0;
+      next.w = Number.isFinite(Number(next.w)) ? Number(next.w) : 1;
+      next.h = Number.isFinite(Number(next.h)) ? Number(next.h) : 1;
+      next.z = Number.isFinite(Number(next.z)) ? Number(next.z) : index;
+      return next;
+    });
+    var keys = objects.map(function (object) { return object.id; });
+    var selection = this.rectsSelection(block);
+    var ids = (selection.ids || []).map(String).filter(function (id) { return keys.indexOf(id) >= 0; });
+    var active = ids.indexOf(String(selection.active || "")) >= 0 ? String(selection.active) : (ids[0] || "");
+    return {value: value, objects: objects, keys: keys, ids: ids, active: active};
+  };
+
+  Renderer.prototype.rectsLabel = function (object) {
+    var rect = [object.x, object.y, object.w, object.h].map(function (v) { return (Number(v) * 100).toFixed(1) + "%"; });
+    return String(object.label || object.id) + (object.fit ? " · " + object.fit : "") + " · x " + rect[0] + " y " + rect[1] + " w " + rect[2] + " h " + rect[3];
+  };
+
+  Renderer.prototype.rectsSignature = function (read) {
+    var value = read.value;
+    return JSON.stringify({
+      width: Number(value.width) || 1280,
+      height: Number(value.height) || 800,
+      background: isObject(value.background) ? [value.background.src || "", value.background.opacity] : String(value.background || ""),
+      objects: read.objects.map(function (object) {
+        return [object.id, object.label || "", object.active !== false, object.fit || "", object.z,
+          object.src && object.src.w, object.src && object.src.h,
+          object.crop && object.crop.x, object.crop && object.crop.y, object.crop && object.crop.w, object.crop && object.crop.h];
+      })
+    });
+  };
+
+  Renderer.prototype.rectsFitBox = function (object, options) {
+    if (!options.fitGuide || !object.fit || !isObject(object.src)) return null;
+    var srcW = Number(object.src.w) || 0;
+    var srcH = Number(object.src.h) || 0;
+    if (!srcW || !srcH) return null;
+    var crop = isObject(object.crop) ? object.crop : {x: 0, y: 0, w: 1, h: 1};
+    var cw = Math.max(1, (Number(crop.w) || 1) * srcW);
+    var ch = Math.max(1, (Number(crop.h) || 1) * srcH);
+    var boxW = Math.max(0.0001, object.w);
+    var boxH = Math.max(0.0001, object.h);
+    var dx = 0, dy = 0, dw = boxW, dh = boxH;
+    if (object.fit === "contain") {
+      var scale = Math.min(boxW / cw, boxH / ch);
+      dw = cw * scale; dh = ch * scale;
+      dx = (boxW - dw) / 2; dy = (boxH - dh) / 2;
+    } else if (object.fit === "cover") {
+      var cover = Math.max(boxW / cw, boxH / ch);
+      dw = cw * cover; dh = ch * cover;
+      dx = (boxW - dw) / 2; dy = (boxH - dh) / 2;
+    }
+    return {x: dx / boxW, y: dy / boxH, w: dw / boxW, h: dh / boxH};
+  };
+
+  Renderer.prototype.rectsPaint = function (rec, object) {
+    var item = rec.itemRecords[String(object.id)];
+    if (!item) return;
+    item.element.style.left = (object.x * 100) + "%";
+    item.element.style.top = (object.y * 100) + "%";
+    item.element.style.width = (object.w * 100) + "%";
+    item.element.style.height = (object.h * 100) + "%";
+    item.element.style.zIndex = String(Number(object.z) || 0);
+    item.element.classList.toggle("is-inactive", object.active === false);
+    if (item.label) item.label.textContent = String(object.label || object.id);
+    if (item.fitBox) {
+      var box = this.rectsFitBox(object, rec.options);
+      item.fitBox.hidden = !box;
+      if (box) {
+        item.fitBox.style.left = (box.x * 100) + "%";
+        item.fitBox.style.top = (box.y * 100) + "%";
+        item.fitBox.style.width = (box.w * 100) + "%";
+        item.fitBox.style.height = (box.h * 100) + "%";
+      }
+    }
+    item.element.setAttribute("aria-label", this.rectsLabel(object));
+    item.object = object;
+  };
+
+  Renderer.prototype.rectsSelectionApply = function (rec) {
+    var ids = rec.selection.ids || [];
+    var active = rec.selection.active || "";
+    rec.keys.forEach(function (key) {
+      var item = rec.itemRecords[key];
+      if (!item) return;
+      var selected = ids.indexOf(key) >= 0;
+      item.element.classList.toggle("is-selected", selected);
+      item.element.classList.toggle("is-active", key === active);
+      item.element.setAttribute("aria-pressed", selected ? "true" : "false");
+    });
+    this.rectsReadout(rec);
+  };
+
+  Renderer.prototype.rectsReadout = function (rec) {
+    if (!rec.readout) return;
+    var active = rec.itemRecords[rec.selection.active];
+    if (!active) {
+      rec.readout.textContent = rec.objectsValue.length ? "Select a layer" : "";
+      return;
+    }
+    var o = active.object;
+    rec.readout.textContent = "x " + (o.x * 100).toFixed(1) + "%  y " + (o.y * 100).toFixed(1)
+      + "%  w " + (o.w * 100).toFixed(1) + "%  h " + (o.h * 100).toFixed(1) + "%";
+  };
+
+  Renderer.prototype.rectsSelect = function (rec, id, event) {
+    var ids = (rec.selection.ids || []).slice();
+    var anchor = rec.anchor || rec.selection.active || id;
+    if (event && event.shiftKey) {
+      var from = rec.order.indexOf(anchor);
+      var to = rec.order.indexOf(id);
+      ids = from >= 0 && to >= 0 ? rec.order.slice(Math.min(from, to), Math.max(from, to) + 1) : [id];
+    } else if (event && (event.ctrlKey || event.metaKey)) {
+      var at = ids.indexOf(id);
+      if (at >= 0) ids.splice(at, 1); else ids.push(id);
+    } else {
+      ids = [id];
+    }
+    if (!ids.length) ids = [];
+    var active = ids.indexOf(id) >= 0 ? id : (ids[0] || "");
+    rec.selection = {ids: ids, active: active};
+    rec.anchor = id;
+    this.rectsSelectionApply(rec);
+    var label = rec.itemRecords[id] ? String(rec.itemRecords[id].object.label || id) : id;
+    this.writeSelection(rec, {ids: ids, active: active}, "rect", label);
+  };
+
+  Renderer.prototype.rectsSelectionRefresh = function (rec) {
+    if (!rec || rec.dragGesture) return;
+    var read = this.rectsRead(rec.block);
+    rec.selection = {ids: read.ids, active: read.active};
+    this.rectsSelectionApply(rec);
+  };
+
+  Renderer.prototype.rectsEmit = function (rec, live, from, to) {
+    var ids = Object.keys(to || {});
+    if (!ids.length) return false;
+    var intent = {
+      op: "object.rect",
+      ids: ids,
+      from: from || {},
+      rects: to || {},
+      live: !!live
+    };
+    var result;
+    if (typeof this.adapter.rectsAction === "function") {
+      try { result = this.adapter.rectsAction(intent, rec.value, rec.block); }
+      catch (error) { this.adapter.announce("error", "Stage action failed: " + String(error && error.message || error)); return false; }
+      this.trackHostWrite(result, rec.path);
+      return result !== false;
+    }
+    if (live) return true;
+    // Prototype fallback: only persist the final geometry.
+    var value = Object.assign({}, rec.value);
+    var objects = (isArray(value.objects) ? value.objects : []).map(function (object) {
+      var copy = Object.assign({}, object);
+      if (to[copy.id]) Object.assign(copy, to[copy.id]);
+      return copy;
+    });
+    value.objects = objects;
+    var write = this.setPath(rec.path, value, rec.block);
+    this.trackHostWrite(write, rec.path);
+    if (write !== false) this.rectsRefresh(rec);
+    return write !== false;
+  };
+
+  Renderer.prototype.rectsSnap = function (rec, x, y, w, h, edges, free) {
+    if (!rec.options.snap || free || !rec.options.snapSize) return {x: x, y: y, w: w, h: h, gx: [], gy: []};
+    var size = rec.options.snapSize;
+    var targets = [0, 1 / 3, 1 / 2, 2 / 3, 1];
+    var near = function (value) {
+      var best = null;
+      targets.forEach(function (target) {
+        if (Math.abs(value - target) <= size && (best === null || Math.abs(value - target) < Math.abs(value - best))) best = target;
+      });
+      return best;
+    };
+    var gx = [], gy = [];
+    if (edges.indexOf("w") >= 0) { var l = near(x); if (l !== null) { w += x - l; x = l; gx.push(l); } }
+    if (edges.indexOf("e") >= 0) { var r = near(x + w); if (r !== null) { w = r - x; gx.push(r); } }
+    if (edges.indexOf("n") >= 0) { var t = near(y); if (t !== null) { h += y - t; y = t; gy.push(t); } }
+    if (edges.indexOf("s") >= 0) { var b = near(y + h); if (b !== null) { h = b - y; gy.push(b); } }
+    if (edges === "move") {
+      var cx = near(x + w / 2); if (cx !== null) { x = cx - w / 2; gx.push(cx); }
+      var cy = near(y + h / 2); if (cy !== null) { y = cy - h / 2; gy.push(cy); }
+    }
+    return {x: x, y: y, w: w, h: h, gx: gx, gy: gy};
+  };
+
+  Renderer.prototype.rectsGuides = function (rec, gx, gy) {
+    if (!rec || !rec.guides) return;
+    rec.guides.textContent = "";
+    (gx || []).forEach(function (value) {
+      var line = el("span", {class: "pui-rects-guide is-v"});
+      line.style.left = (value * 100) + "%";
+      rec.guides.appendChild(line);
+    });
+    (gy || []).forEach(function (value) {
+      var line = el("span", {class: "pui-rects-guide is-h"});
+      line.style.top = (value * 100) + "%";
+      rec.guides.appendChild(line);
+    });
+  };
+
+  Renderer.prototype.rectsMoveRect = function (rec, start, dx, dy, event) {
+    var x = start.x + dx;
+    var y = start.y + dy;
+    var w = start.w;
+    var h = start.h;
+    x = Math.max(0, Math.min(1 - w, x));
+    y = Math.max(0, Math.min(1 - h, y));
+    var snapped = this.rectsSnap(rec, x, y, w, h, "move", !!(event && event.shiftKey));
+    return {x: snapped.x, y: snapped.y, w: w, h: h, gx: snapped.gx, gy: snapped.gy};
+  };
+
+  Renderer.prototype.rectsResizeRect = function (rec, object, start, handle, dx, dy, event) {
+    var min = rec.options.minSize;
+    var x = start.x, y = start.y, w = start.w, h = start.h;
+    if (handle.indexOf("e") >= 0) w = Math.max(min, Math.min(1 - x, w + dx));
+    if (handle.indexOf("s") >= 0) h = Math.max(min, Math.min(1 - y, h + dy));
+    if (handle.indexOf("w") >= 0) {
+      var nx = Math.max(0, Math.min(x + w - min, x + dx));
+      w = x + w - nx;
+      x = nx;
+    }
+    if (handle.indexOf("n") >= 0) {
+      var ny = Math.max(0, Math.min(y + h - min, y + dy));
+      h = y + h - ny;
+      y = ny;
+    }
+    var lock = rec.options.aspectLock && !(event && event.shiftKey)
+      && (object.fit === "contain" || object.fit === "cover")
+      && isObject(object.src) && Number(object.src.w) > 0 && Number(object.src.h) > 0;
+    if (lock) {
+      var aspect = Number(object.src.h) / Number(object.src.w);
+      if (handle === "n" || handle === "s") {
+        w = h / aspect;
+        if (handle.indexOf("w") >= 0) x = start.x + start.w - w;
+      } else {
+        h = w * aspect;
+        if (handle.indexOf("n") >= 0) y = start.y + start.h - h;
+      }
+      var fit = Math.min(1, (1 - x) / w, (1 - y) / h);
+      w = Math.max(min, w * Math.max(0, fit));
+      h = Math.max(min, h * Math.max(0, fit));
+      if (x + w > 1) x = 1 - w;
+      if (y + h > 1) y = 1 - h;
+    }
+    var snapped = this.rectsSnap(rec, x, y, w, h, handle, !!(event && event.shiftKey) || lock);
+    if (snapped.w < min) snapped.w = min;
+    if (snapped.h < min) snapped.h = min;
+    if (snapped.x < 0) snapped.x = 0;
+    if (snapped.y < 0) snapped.y = 0;
+    if (snapped.x + snapped.w > 1) snapped.w = 1 - snapped.x;
+    if (snapped.y + snapped.h > 1) snapped.h = 1 - snapped.y;
+    return snapped;
+  };
+
+  Renderer.prototype.rectsGesture = function (rec, id, handle, event) {
+    var self = this;
+    var item = rec.itemRecords[id];
+    if (!item) return;
+    if (rec.selection.ids.indexOf(id) < 0) this.rectsSelect(rec, id, event);
+    var moving = rec.selection.ids.slice();
+    if (handle !== "move") moving = [id];
+    var starts = {};
+    moving.forEach(function (key) {
+      var source = rec.itemRecords[key] && rec.itemRecords[key].object;
+      if (source) starts[key] = {x: source.x, y: source.y, w: source.w, h: source.h};
+    });
+    var from = {};
+    Object.keys(starts).forEach(function (key) { from[key] = Object.assign({}, starts[key]); });
+    var box = rec.stage.getBoundingClientRect();
+    var startX = event.clientX, startY = event.clientY;
+    var latest = {};
+    var raf = 0, dirty = false;
+    var flush = function (live) {
+      raf = 0;
+      if (!dirty && live) return;
+      self.rectsEmit(rec, live, from, latest);
+    };
+    var paint = function (event) {
+      var dx = (event.clientX - startX) / Math.max(1, box.width);
+      var dy = (event.clientY - startY) / Math.max(1, box.height);
+      latest = {};
+      moving.forEach(function (key) {
+        var start = starts[key];
+        var object = rec.itemRecords[key] && rec.itemRecords[key].object;
+        if (!start || !object) return;
+        var next = handle === "move" ? self.rectsMoveRect(rec, start, dx, dy, event)
+          : self.rectsResizeRect(rec, object, start, handle, dx, dy, event);
+        latest[key] = {x: next.x, y: next.y, w: next.w, h: next.h};
+        var painted = Object.assign({}, object, latest[key]);
+        self.rectsPaint(rec, painted);
+        rec.itemRecords[key].object = painted;
+        self.rectsGuides(rec, next.gx, next.gy);
+      });
+      dirty = true;
+      if (!raf) raf = requestAnimationFrame(function () { flush(true); });
+      self.rectsReadout(rec);
+    };
+    var up = function () {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      rec.dragGesture = null;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      self.rectsGuides(rec, [], []);
+      if (dirty) self.rectsEmit(rec, false, from, latest);
+    };
+    var move = function (event) { event.preventDefault(); paint(event); };
+    rec.dragGesture = {id: id, handle: handle, from: from};
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    paint(event);
+  };
+
+  Renderer.prototype.rectsKeyboard = function (rec, id, event) {
+    var key = String(event.key || "");
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].indexOf(key) < 0) return;
+    event.preventDefault();
+    var item = rec.itemRecords[id];
+    if (!item) return;
+    var object = item.object;
+    var step = event.altKey ? 0.001 : event.shiftKey ? 0.02 : 0.005;
+    var resize = !!(event.ctrlKey || event.metaKey);
+    var start = {x: object.x, y: object.y, w: object.w, h: object.h};
+    var dx = key === "ArrowLeft" ? -step : key === "ArrowRight" ? step : 0;
+    var dy = key === "ArrowUp" ? -step : key === "ArrowDown" ? step : 0;
+    var next;
+    if (resize) {
+      next = {x: object.x, y: object.y, w: object.w, h: object.h};
+      if (dx < 0) next.w = Math.max(rec.options.minSize, next.w - step);
+      if (dx > 0) next.w = Math.min(1 - next.x, next.w + step);
+      if (dy < 0) next.h = Math.max(rec.options.minSize, next.h - step);
+      if (dy > 0) next.h = Math.min(1 - next.y, next.h + step);
+    } else {
+      // Keyboard nudges stay exact: snapping is a pointer affordance.
+      next = this.rectsMoveRect(rec, start, dx, dy, {shiftKey: true});
+    }
+    this.rectsPaint(rec, Object.assign({}, object, next));
+    rec.itemRecords[id].object = Object.assign({}, object, next);
+    this.rectsEmit(rec, false, {[id]: start}, {[id]: {x: next.x, y: next.y, w: next.w, h: next.h}});
+    this.rectsReadout(rec);
+  };
+
+  Renderer.prototype.rectsRender = function (rec) {
+    var self = this;
+    var read = this.rectsRead(rec.block);
+    var focusId = "";
+    try {
+      var active = document.activeElement && document.activeElement.closest
+        ? document.activeElement.closest("[data-pui-rect-id]") : null;
+      if (active) focusId = String(active.getAttribute("data-pui-rect-id") || "");
+    } catch (error) { focusId = ""; }
+    rec.value = read.value;
+    rec.objectsValue = read.objects;
+    rec.keys = read.keys;
+    rec.order = read.keys.slice();
+    rec.selection = {ids: read.ids, active: read.active};
+    rec.signature = this.rectsSignature(read);
+    rec.stage.style.aspectRatio = (Number(read.value.width) || 1280) + " / " + (Number(read.value.height) || 800);
+    var background = isObject(read.value.background) ? read.value.background : (read.value.background ? {src: read.value.background} : null);
+    if (rec.background) {
+      rec.background.textContent = "";
+      if (background && background.src && this.layersSafeThumb(background.src)) {
+        var img = el("img", {class: "pui-rects-backdrop", src: String(background.src), alt: ""});
+        img.style.opacity = String(Number(background.opacity) || 0.55);
+        rec.background.appendChild(img);
+      }
+    }
+    rec.grid.hidden = !rec.options.gridVisible;
+    rec.grid.style.setProperty("--pui-rects-grid", rec.options.gridSize + "%");
+    rec.objectsEl.textContent = "";
+    rec.itemRecords = {};
+    read.objects.forEach(function (object, index) {
+      var id = object.id;
+      if (object.active === false && rec.options.inactive === "hide") return;
+      var item = el("div", {class: "pui-rect", role: "button", tabindex: "0", "data-pui-rect-id": id, "aria-pressed": "false"});
+      if (object.active === false) item.classList.add("is-inactive");
+      var label = el("span", {class: "pui-rect-label", text: String(object.label || id)});
+      var fitBox = el("div", {class: "pui-rect-fit"});
+      item.appendChild(label);
+      item.appendChild(fitBox);
+      if (rec.options.controls) {
+        ["nw", "n", "ne", "e", "se", "s", "sw", "w"].forEach(function (handle) {
+          item.appendChild(el("span", {class: "pui-rect-handle is-" + handle, "data-pui-rect-handle": handle, "aria-hidden": "true"}));
+        });
+      }
+      item.addEventListener("click", function (event) {
+        event.stopPropagation();
+        self.rectsSelect(rec, id, event);
+      });
+      item.addEventListener("pointerdown", function (event) {
+        if (event.button !== undefined && event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (item.focus) item.focus();
+        var handleEl = event.target && event.target.closest ? event.target.closest("[data-pui-rect-handle]") : null;
+        var handle = handleEl ? String(handleEl.getAttribute("data-pui-rect-handle")) : "move";
+        self.rectsGesture(rec, id, handle, event);
+      });
+      item.addEventListener("keydown", function (event) { self.rectsKeyboard(rec, id, event); });
+      rec.itemRecords[id] = {element: item, label: label, fitBox: fitBox, object: object};
+      rec.objectsEl.appendChild(item);
+      self.rectsPaint(rec, object);
+    });
+    var count = Object.keys(rec.itemRecords).length;
+    if (rec.empty) rec.empty.hidden = count > 0;
+    this.rectsSelectionApply(rec);
+    if (focusId && rec.itemRecords[focusId]) {
+      try { rec.itemRecords[focusId].element.focus({preventScroll: true}); } catch (error) { try { rec.itemRecords[focusId].element.focus(); } catch (error2) { /* ignore */ } }
+    }
+  };
+
+  Renderer.prototype.rectsRefresh = function (rec) {
+    if (!rec || !rec.stage || rec.dragGesture) return;
+    var read = this.rectsRead(rec.block);
+    var signature = this.rectsSignature(read);
+    if (signature !== rec.signature) {
+      this.rectsRender(rec);
+      return;
+    }
+    rec.value = read.value;
+    rec.objectsValue = read.objects;
+    rec.selection = {ids: read.ids, active: read.active};
+    read.objects.forEach(function (object) {
+      var item = rec.itemRecords[object.id];
+      if (item) { item.object = object; this.rectsPaint(rec, object); }
+    }, this);
+    this.rectsSelectionApply(rec);
+  };
+
+  Renderer.prototype.buildRects = function (block) {
+    var self = this;
+    var path = String(block.bind || "");
+    var label = String(block.label || block.id || "Stage");
+    var a11y = isObject(block.a11y) ? block.a11y : {};
+    var root = el("section", {class: "pui-rects", "data-pui-rects": path, role: String(a11y.role || "group")});
+    if (a11y.name || label) root.setAttribute("aria-label", String(a11y.name || label));
+    var stage = el("div", {class: "pui-rects-stage"});
+    var grid = el("div", {class: "pui-rects-grid"});
+    var background = el("div", {class: "pui-rects-background"});
+    var objects = el("div", {class: "pui-rects-objects"});
+    var guides = el("div", {class: "pui-rects-guides"});
+    stage.appendChild(grid);
+    stage.appendChild(background);
+    stage.appendChild(objects);
+    stage.appendChild(guides);
+    root.appendChild(stage);
+    var readout = el("div", {class: "pui-rects-readout", "aria-live": "polite"});
+    root.appendChild(readout);
+    var rec = {
+      root: root, block: block, path: path, stage: stage, grid: grid,
+      background: background, objectsEl: objects, guides: guides, readout: readout,
+      options: this.rectsOptions(block), value: {objects: []}, objectsValue: [],
+      keys: [], order: [], selection: {ids: [], active: ""},
+      itemRecords: {}, signature: "", anchor: "", dragGesture: null, empty: null
+    };
+    if (block.empty && isObject(block.empty)) {
+      rec.empty = this.buildBlock(block.empty, {section: {id: String(block.id || "rects")}});
+      root.appendChild(rec.empty);
+    }
+    if (isArray(block.actions) && block.actions.length) root.appendChild(this.buildActions(block.actions, "rects"));
+    this.rectsRecords.push(rec);
+    if (block.selection_bind) {
+      this.selectionRecords.push({owner: rec, refresh: function () { self.rectsSelectionRefresh(rec); }});
+    }
+    this.rectsRender(rec);
+    return root;
+  };
+
+  /** Portable 2-D scene environment. Hosts own objects, state and commands;
+   * PUI owns geometry, selection, movement, rotation, focus and accessibility. */
+  Renderer.prototype.buildScene = function (block) {
+    var self = this;
+    var Scene = global.PupitreScene;
+    var path = String(block.bind || "");
+    var raw = path ? this.adapter.getValue(path) : null;
+    var label = String(block.label || block.id || "Scene");
+    if (!Scene) return el("p", {class: "pui-missing", text: "(scene model PupitreScene is not loaded)"});
+    if (!isObject(raw)) return el("p", {class: "pui-missing", text: "(scene value is missing)"});
+    var options = isObject(block.scene_options) ? block.scene_options : {};
+    var a11y = isObject(block.a11y) ? block.a11y : {};
+    var root = el("section", {class: "pui-scene", "data-pui-scene": path, role: String(a11y.role || "group")});
+    if (a11y.name || label) root.setAttribute("aria-label", String(a11y.name || label));
+    root.setAttribute("data-labels", String(options.labels || "always"));
+    var head = el("div", {class: "pui-scene-head"});
+    head.appendChild(el("h4", {text: label}));
+    var count = el("span", {class: "pui-scene-count", role: "status", "aria-live": "polite"});
+    head.appendChild(count);
+    root.appendChild(head);
+    var viewport = el("div", {class: "pui-scene-viewport", role: "listbox", "aria-label": a11y.name || label});
+    if (options.multi !== false) viewport.setAttribute("aria-multiselectable", "true");
+    var background = el("img", {class: "pui-scene-background", alt: ""});
+    background.hidden = true;
+    viewport.appendChild(background);
+    var grid = el("div", {class: "pui-scene-grid", "aria-hidden": "true"});
+    viewport.appendChild(grid);
+    var objects = el("div", {class: "pui-scene-objects"});
+    viewport.appendChild(objects);
+    var marquee = el("div", {class: "pui-scene-marquee", "aria-hidden": "true", hidden: true});
+    viewport.appendChild(marquee);
+    var empty = el("p", {class: "pui-scene-empty"});
+    viewport.appendChild(empty);
+    root.appendChild(viewport);
+    var list = el("ul", {class: "pui-scene-list", role: "list", "aria-label": label + " objects"});
+    root.appendChild(list);
+
+    var selection = this.sceneReadSelection(block);
+    var rec = {
+      block: block, path: path, root: root, viewport: viewport, objects: objects,
+      background: background, grid: grid, marquee: marquee, empty: empty, list: list, count: count,
+      options: options, a11y: a11y, value: Scene.normalizeScene(raw),
+      camera: {zoom: 1, x: 0, y: 0},
+      items: {}, selected: {}, focusId: selection[0] || "",
+      listMode: String(options.list || "sr-only"),
+      drag: null, marqueeDrag: null, rotate: null, rename: null, transaction: null
+    };
+    selection.forEach(function (id) { rec.selected[String(id)] = true; });
+    if (!rec.focusId) {
+      var first = rec.value.objects.find(function (object) { return object.visible !== false && object.selectable !== false; });
+      rec.focusId = first ? String(first.id) : "";
+    }
+    this.sceneRecords.push(rec);
+    viewport.addEventListener("pointerdown", function (event) { self.scenePointerDown(rec, event); });
+    viewport.addEventListener("pointermove", function (event) { self.scenePointerMove(rec, event); });
+    viewport.addEventListener("pointerup", function (event) { self.scenePointerUp(rec, event); });
+    viewport.addEventListener("pointercancel", function (event) { self.scenePointerCancel(rec, event); });
+    viewport.addEventListener("keydown", function (event) { self.sceneKeydown(rec, event); });
+    if (block.selection_bind) {
+      this.selectionRecords.push({owner: rec, refresh: function () { self.sceneSelectionRefresh(rec); }});
+    }
+    this.sceneRender(rec);
+    return root;
+  };
+
+  Renderer.prototype.sceneUrl = function (value) {
+    var text = String(value || "").trim();
+    if (!text) return "";
+    if (/^(https?:|blob:|data:image\/|\/|\.)/i.test(text)) return text;
+    return "";
+  };
+
+  Renderer.prototype.sceneReadSelection = function (block) {
+    var Scene = global.PupitreScene;
+    var path = String(block && block.selection_bind || "");
+    if (path) return this.readSelection(path, block).ids.map(String);
+    var value = this.adapter.getValue(String(block && block.bind || ""));
+    return Scene ? Scene.selectionIds(value) : [];
+  };
+
+  Renderer.prototype.sceneSelectionRefresh = function (rec) {
+    if (!rec || !rec.viewport) return;
+    var ids = this.sceneReadSelection(rec.block);
+    rec.selected = {};
+    ids.forEach(function (id) { rec.selected[String(id)] = true; });
+    this.scenePaintSelection(rec);
+  };
+
+  Renderer.prototype.scenePaintSelection = function (rec) {
+    if (!rec) return;
+    var self = this;
+    Object.keys(rec.items).forEach(function (id) {
+      var item = rec.items[id];
+      var selected = !!rec.selected[id];
+      item.el.classList.toggle("is-selected", selected);
+      item.el.setAttribute("aria-selected", selected ? "true" : "false");
+      if (item.handle) item.handle.hidden = !selected || !self.sceneCanRotate(rec, item.object);
+    });
+    this.sceneUpdateList(rec);
+    this.sceneUpdateCount(rec);
+  };
+
+  Renderer.prototype.sceneUpdateCount = function (rec) {
+    if (!rec || !rec.count) return;
+    var total = (rec.value && rec.value.objects || []).length;
+    var selected = Object.keys(rec.selected).length;
+    rec.count.textContent = total + " object" + (total === 1 ? "" : "s") + (selected ? " · " + selected + " selected" : "");
+  };
+
+  Renderer.prototype.sceneUpdateList = function (rec) {
+    if (!rec || !rec.list) return;
+    var self = this;
+    var Scene = global.PupitreScene;
+    var signature = JSON.stringify((rec.value.objects || []).map(function (object) {
+      return [String(object.id), object.label, object.state, object.status, object.visible, object.badges,
+        !!rec.selected[String(object.id)]];
+    })) + "\u0001" + rec.listMode;
+    if (rec.listSignature === signature) return;
+    rec.listSignature = signature;
+    rec.list.textContent = "";
+    rec.list.hidden = rec.listMode === "off";
+    rec.list.classList.toggle("pui-scene-list-inline", rec.listMode === "inline");
+    rec.list.classList.toggle("pui-sr-only", rec.listMode !== "inline");
+    if (rec.listMode === "off") return;
+    (rec.value.objects || []).forEach(function (object) {
+      if (!object || object.visible === false) return;
+      var selected = !!rec.selected[String(object.id)];
+      var li = el("li", {class: "pui-scene-list-item" + (selected ? " is-selected" : "")});
+      var text = object.label + (object.state ? " — " + object.state : "") + (object.status ? " · " + object.status : "");
+      var badges = isArray(object.badges) ? object.badges.map(Scene.badgeText).filter(Boolean) : [];
+      var body = el("span", {text: text});
+      if (badges.length) body.appendChild(el("span", {class: "pui-scene-list-badges", text: " · " + badges.join(" · ")}));
+      if (rec.listMode === "inline") {
+        var button = el("button", {type: "button", class: "pui-scene-list-button", "aria-pressed": selected ? "true" : "false"});
+        button.appendChild(body);
+        button.addEventListener("click", function (event) {
+          self.sceneSelect(rec, String(object.id), !!(event && (event.ctrlKey || event.metaKey || event.shiftKey)));
+        });
+        li.appendChild(button);
+      } else {
+        li.appendChild(body);
+      }
+      rec.list.appendChild(li);
+    });
+  };
+
+  Renderer.prototype.sceneRender = function (rec) {
+    if (!rec || !rec.viewport) return;
+    var self = this;
+    var active = typeof document !== "undefined" && rec.viewport.contains && document.activeElement && rec.viewport.contains(document.activeElement)
+      ? document.activeElement.closest("[data-pui-scene-id]") : null;
+    if (active) rec.focusId = active.getAttribute("data-pui-scene-id") || rec.focusId;
+    this.sceneDestroyItems(rec);
+    rec.objects.textContent = "";
+    rec.items = {};
+    var objects = rec.value.objects || [];
+    objects.forEach(function (object) { self.sceneBuildItem(rec, object); });
+    rec.empty.hidden = objects.length > 0;
+    rec.empty.textContent = objects.length ? "" : (isObject(rec.block.empty) && rec.block.empty.text ? String(rec.block.empty.text) : "No objects.");
+    rec.viewport.classList.toggle("is-readonly", !!rec.block.readonly);
+    this.sceneApplyChrome(rec);
+    this.scenePaintSelection(rec);
+    var focus = rec.focusId ? rec.items[rec.focusId] : null;
+    if (!focus && objects.length) {
+      var first = objects.find(function (object) { return object.visible !== false && object.selectable !== false; }) || objects[0];
+      rec.focusId = String(first.id);
+      focus = rec.items[rec.focusId];
+    }
+    this.sceneFocusRows(rec);
+    if (active && focus && focus.el.focus) {
+      try { focus.el.focus({preventScroll: true}); } catch (error) { try { focus.el.focus(); } catch (error2) { /* ignore */ } }
+    }
+  };
+
+  Renderer.prototype.sceneApplyCamera = function (rec) {
+    if (!rec || !rec.objects) return;
+    var path = String(rec.block.camera_bind || "");
+    if (!path) return;
+    var value = this.adapter.getValue(path);
+    if (!isObject(value)) return;
+    var zoom = Number(value.zoom);
+    if (!isFinite(zoom) || zoom <= 0) zoom = 1;
+    zoom = Math.max(0.25, Math.min(4, zoom));
+    var x = Number(value.x);
+    var y = Number(value.y);
+    if (!isFinite(x)) x = 0;
+    if (!isFinite(y)) y = 0;
+    rec.camera = {zoom: zoom, x: x, y: y};
+    rec.objects.style.transformOrigin = "0 0";
+    rec.objects.style.transform = "translate(" + (x * 100) + "%, " + (y * 100) + "%) scale(" + zoom + ")";
+    rec.root.classList.toggle("is-camera-zoomed", zoom !== 1 || x !== 0 || y !== 0);
+  };
+
+  Renderer.prototype.sceneRefresh = function (rec) {
+    if (!rec || !rec.viewport) return;
+    var Scene = global.PupitreScene;
+    var raw = typeof this.adapter.getValueFor === "function"
+      ? this.adapter.getValueFor(rec.path, rec.block)
+      : this.adapter.getValue(rec.path);
+    if (!Scene || !isObject(raw)) return;
+    var next = Scene.normalizeScene(raw);
+    var before = rec.value && rec.value.objects || [];
+    var after = next.objects || [];
+    var beforeIds = before.map(function (object) { return String(object.id); }).join("\u0001");
+    var afterIds = after.map(function (object) { return String(object.id); }).join("\u0001");
+    if (beforeIds !== afterIds) {
+      rec.value = next;
+      this.sceneRender(rec);
+      return;
+    }
+    rec.value = next;
+    var self = this;
+    after.forEach(function (object) {
+      var item = rec.items[String(object.id)];
+      if (!item) return;
+      self.sceneUpdateItem(rec, item, object);
+    });
+    this.sceneApplyChrome(rec);
+    this.sceneSelectionRefresh(rec);
+  };
+
+  Renderer.prototype.sceneApplyChrome = function (rec) {
+    if (!rec) return;
+    var options = rec.options || {};
+    var background = isObject(rec.value.background) ? rec.value.background : null;
+    var src = background ? this.sceneUrl(background.src) : "";
+    rec.background.hidden = !src;
+    if (src) {
+      if (rec.background.getAttribute("src") !== src) rec.background.setAttribute("src", src);
+      rec.background.style.opacity = String(background.opacity === undefined ? 0.35 : Number(background.opacity) || 0);
+      rec.background.style.objectFit = String(background.fit || "contain");
+    } else {
+      rec.background.removeAttribute("src");
+    }
+    var itemSize = isObject(options.item_size) ? options.item_size : {};
+    rec.viewport.style.setProperty("--pui-scene-item-width", String(Number(itemSize.width) || 64) + "px");
+    rec.viewport.style.setProperty("--pui-scene-item-height", String(Number(itemSize.height) || 76) + "px");
+    var grid = options.grid;
+    var gridSize = isObject(grid) ? Number(grid.size) : Number(grid);
+    var gridVisible = isObject(grid) ? grid.visible !== false : grid !== false;
+    rec.grid.hidden = !gridVisible || !(gridSize > 0);
+    if (gridSize > 0) rec.grid.style.setProperty("--pui-scene-grid-size", String(gridSize) + "px");
+    rec.viewport.classList.toggle("is-readonly", !!rec.block.readonly);
+    this.sceneUpdateList(rec);
+    this.sceneUpdateCount(rec);
+  };
+
+  Renderer.prototype.sceneDestroyItems = function (rec) {
+    if (!rec) return;
+    Object.keys(rec.items || {}).forEach(function (id) {
+      var item = rec.items[id];
+      if (item && item.instance && typeof item.instance.destroy === "function") {
+        try { item.instance.destroy(); } catch (error) { /* cleanup must not break render */ }
+      }
+    });
+    rec.items = {};
+  };
+
+  Renderer.prototype.destroyScenes = function () {
+    var self = this;
+    (this.sceneRecords || []).forEach(function (rec) { self.sceneDestroyItems(rec); });
+    this.sceneRecords = [];
+  };
+
+  Renderer.prototype.sceneBuildItem = function (rec, object) {
+    var self = this;
+    var id = String(object.id);
+    var selected = !!rec.selected[id];
+    var item = el("div", {class: "pui-scene-object", role: "option", "data-pui-scene-id": id});
+    item.setAttribute("aria-selected", selected ? "true" : "false");
+    item.tabIndex = rec.focusId === id ? 0 : -1;
+    item.hidden = object.visible === false;
+    this.scenePatchPosition(item, object);
+    var body = el("div", {class: "pui-scene-body"});
+    var instance = this.sceneHostBody(rec, object, body);
+    if (!instance) this.sceneDefaultBody(body, object);
+    item.appendChild(body);
+    var label = el("span", {class: "pui-scene-label", text: String(object.label || id)});
+    item.appendChild(label);
+    var badges = el("span", {class: "pui-scene-badges"});
+    item.appendChild(badges);
+    var handle = el("button", {type: "button", class: "pui-scene-rotate", "aria-label": "Rotate " + String(object.label || id)});
+    handle.title = "Drag to rotate · double-click to reset";
+    handle.hidden = !selected || !this.sceneCanRotate(rec, object);
+    handle.addEventListener("dblclick", function (event) {
+      if (event.preventDefault) event.preventDefault();
+      if (event.stopPropagation) event.stopPropagation();
+      self.sceneHomeRotation(rec, id);
+    });
+    item.appendChild(handle);
+    var entry = {el: item, object: object, body: body, instance: instance, labelEl: label, badgesEl: badges, handle: handle, attrs: {},
+      defaultSignature: instance ? "" : this.sceneDefaultSignature(object)};
+    rec.items[id] = entry;
+    item.addEventListener("focus", function () { rec.focusId = id; self.sceneFocusRows(rec); });
+    item.addEventListener("dblclick", function (event) {
+      if (self.sceneCanRename(rec, object)) {
+        if (event.preventDefault) event.preventDefault();
+        self.sceneStartRename(rec, id);
+      } else if (typeof self.adapter.sceneAction === "function") {
+        if (event.preventDefault) event.preventDefault();
+        self.adapter.sceneAction({op: "object.activate", id: id}, rec.value, rec.block);
+      }
+    });
+    this.sceneUpdateItem(rec, entry, object);
+    rec.objects.appendChild(item);
+    return entry;
+  };
+
+  Renderer.prototype.scenePatchPosition = function (item, object) {
+    var anchor = isObject(object.anchor) ? object.anchor : {x: 0.5, y: 0.5};
+    var scale = Number(object.scale) > 0 ? Number(object.scale) : 1;
+    item.style.left = String(Number(object.x) * 100) + "%";
+    item.style.top = String(Number(object.y) * 100) + "%";
+    item.style.zIndex = String(Number(object.z) || 0);
+    item.style.transformOrigin = String(anchor.x * 100) + "% " + String(anchor.y * 100) + "%";
+    item.style.transform = "translate(-" + String(anchor.x * 100) + "%, -" + String(anchor.y * 100) + "%) rotate(" + String(Number(object.rotation) || 0) + "deg) scale(" + String(scale) + ")";
+    item.style.setProperty("--pui-scene-object-color", object.color || "var(--pui-accent)");
+    item.setAttribute("data-tone", String(object.tone || "neutral"));
+    item.setAttribute("data-state", String(object.state || ""));
+  };
+
+  Renderer.prototype.scenePatchAttrs = function (entry, object) {
+    var next = isObject(object.attrs) ? object.attrs : {};
+    Object.keys(entry.attrs || {}).forEach(function (key) {
+      if (!Object.prototype.hasOwnProperty.call(next, key)) entry.el.removeAttribute("data-" + key);
+    });
+    Object.keys(next).forEach(function (key) {
+      var value = next[key];
+      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") entry.el.setAttribute("data-" + key, String(value));
+    });
+    entry.attrs = next;
+  };
+
+  Renderer.prototype.sceneUpdateItem = function (rec, entry, object) {
+    if (!entry || !entry.el) return;
+    entry.object = object;
+    var id = String(object.id);
+    entry.el.hidden = object.visible === false;
+    if (!rec.drag || !rec.drag.ids || !rec.drag.ids[id]) this.scenePatchPosition(entry.el, object);
+    this.scenePatchAttrs(entry, object);
+    var name = isObject(object.a11y) && object.a11y.name ? String(object.a11y.name) : String(object.label || id) + (object.state ? ", " + object.state : "");
+    entry.el.setAttribute("aria-label", name);
+    var description = isObject(object.a11y) && object.a11y.description ? String(object.a11y.description) : (object.status ? String(object.status) : "");
+    if (description) entry.el.setAttribute("aria-description", description);
+    else entry.el.removeAttribute("aria-description");
+    if (object.status) entry.el.title = String(object.status);
+    else entry.el.removeAttribute("title");
+    entry.el.setAttribute("aria-selected", rec.selected[id] ? "true" : "false");
+    entry.el.classList.toggle("is-selected", !!rec.selected[id]);
+    if (!(rec.rename && rec.rename.id === id) && entry.labelEl) entry.labelEl.textContent = String(object.label || id);
+    if (entry.labelEl) {
+      var upright = rec.options.label_upright === true;
+      entry.labelEl.style.transform = upright ? "rotate(" + (-(Number(object.rotation) || 0)) + "deg)" : "";
+    }
+    if (entry.handle) {
+      entry.handle.hidden = !rec.selected[id] || !this.sceneCanRotate(rec, object);
+      entry.handle.setAttribute("aria-label", "Rotate " + String(object.label || id));
+    }
+    this.scenePatchBadges(entry, object);
+    if (entry.instance) {
+      if (typeof entry.instance.update === "function") {
+        try { entry.instance.update(object, rec.block, this); } catch (error) { this.adapter.announce("error", "sceneItem update failed: " + String(error && error.message || error)); }
+      }
+    } else {
+      var defaultSignature = this.sceneDefaultSignature(object);
+      if (entry.defaultSignature !== defaultSignature) {
+        entry.body.textContent = "";
+        this.sceneDefaultBody(entry.body, object);
+        entry.defaultSignature = defaultSignature;
+      } else {
+        var stateEl = entry.body.querySelector ? entry.body.querySelector(".pui-scene-state") : null;
+        if (stateEl) stateEl.textContent = String(object.state || "");
+      }
+    }
+  };
+
+  Renderer.prototype.sceneDefaultSignature = function (object) {
+    return String(object.icon || "");
+  };
+
+  Renderer.prototype.scenePatchBadges = function (entry, object) {
+    var Scene = global.PupitreScene;
+    if (!entry || !entry.badgesEl) return;
+    var badges = isArray(object.badges) ? object.badges : [];
+    var signature = JSON.stringify(badges);
+    if (entry.badgeSignature === signature) return;
+    entry.badgeSignature = signature;
+    entry.badgesEl.textContent = "";
+    badges.forEach(function (badge) {
+      var text = Scene ? Scene.badgeText(badge) : String(badge);
+      if (!text) return;
+      var tone = isObject(badge) && badge.tone ? String(badge.tone) : "";
+      var node = el("span", {class: "pui-scene-badge", text: text});
+      if (tone) node.setAttribute("data-tone", tone);
+      entry.badgesEl.appendChild(node);
+    });
+  };
+
+  Renderer.prototype.sceneDefaultBody = function (container, object) {
+    var body = el("div", {class: "pui-scene-default"});
+    var icon = el("span", {class: "pui-scene-icon", "aria-hidden": "true"});
+    if (object.icon) {
+      var value = this.toolbarIcon({icon: object.icon});
+      this.fillToolbarIcon(icon, value);
+    }
+    body.appendChild(icon);
+    body.appendChild(el("span", {class: "pui-scene-state", text: String(object.state || "")}));
+    container.appendChild(body);
+  };
+
+  Renderer.prototype.sceneHostBody = function (rec, object, container) {
+    if (String(rec.options.body || "default") !== "host" || typeof this.adapter.sceneItem !== "function") return null;
+    var made = null;
+    try { made = this.adapter.sceneItem(object, rec.block, this); }
+    catch (error) {
+      this.adapter.announce("error", "sceneItem failed: " + String(error && error.message || error));
+      return null;
+    }
+    if (made && typeof made === "object" && (typeof made.nodeType === "number" || typeof made.tagName === "string")) made = {node: made};
+    else if (made && typeof made === "object" && made.control && !made.node) made = {node: made.control, instance: made};
+    if (!made || !made.node || (typeof made.node.nodeType !== "number" && typeof made.node.tagName !== "string")) return null;
+    container.appendChild(made.node);
+    return made.node === made.control ? {node: made.node, update: made.update, destroy: made.destroy} : made;
+  };
+
+  Renderer.prototype.sceneCanRename = function (rec, object) {
+    return rec.options.rename === true && !rec.block.readonly && object && object.locked !== true && object.visible !== false;
+  };
+
+  Renderer.prototype.sceneCanRotate = function (rec, object) {
+    return rec.options.rotate !== false && !rec.block.readonly && object && object.locked !== true && object.rotatable !== false && object.visible !== false;
+  };
+
+  Renderer.prototype.sceneCanDrag = function (rec, object) {
+    return !rec.block.readonly && object && object.locked !== true && object.draggable !== false && object.visible !== false;
+  };
+
+  Renderer.prototype.sceneFocusRows = function (rec) {
+    Object.keys(rec.items || {}).forEach(function (id) {
+      rec.items[id].el.tabIndex = rec.focusId === id ? 0 : -1;
+    });
+  };
+
+  Renderer.prototype.sceneFocus = function (rec, id) {
+    var item = rec && rec.items && rec.items[String(id)];
+    if (!item) return false;
+    rec.focusId = String(id);
+    this.sceneFocusRows(rec);
+    if (item.el.focus) {
+      try { item.el.focus({preventScroll: true}); } catch (error) { try { item.el.focus(); } catch (error2) { /* ignore */ } }
+    }
+    return true;
+  };
+
+  Renderer.prototype.sceneSelectedIds = function (rec) {
+    return Object.keys(rec && rec.selected || {});
+  };
+
+  Renderer.prototype.sceneAllIds = function (rec) {
+    return (rec.value.objects || []).filter(function (object) {
+      return object && object.visible !== false && object.selectable !== false;
+    }).map(function (object) { return String(object.id); });
+  };
+
+  Renderer.prototype.sceneWriteSelection = function (rec, ids, active) {
+    if (!rec) return false;
+    var unique = [];
+    var seen = {};
+    (ids || []).forEach(function (id) {
+      var text = String(id);
+      if (!text || seen[text]) return;
+      seen[text] = true;
+      unique.push(text);
+    });
+    if (rec.options.multi === false && unique.length > 1) unique = [String(active || unique[0])];
+    rec.selected = {};
+    unique.forEach(function (id) { rec.selected[id] = true; });
+    this.scenePaintSelection(rec);
+    var nextActive = active === undefined || active === null || !rec.selected[String(active)] ? (unique[0] || "") : String(active);
+    if (rec.block.selection_bind) {
+      this.writeSelection(rec, {ids: unique, active: nextActive}, "scene", String(rec.block.label || rec.block.id || "Scene"));
+      this.scenePaintSelection(rec);
+      return true;
+    }
+    var next = JSON.parse(JSON.stringify(rec.value));
+    if (isObject(next.selected) && isArray(next.selected.ids)) {
+      next.selected.ids = unique;
+      next.selected.active = nextActive;
+      next.selected.kind = next.selected.kind || "scene";
+    } else {
+      next.selected = unique;
+    }
+    rec.value = next;
+    this.setPath(rec.path, next, rec.block);
+    this.sceneApplyChrome(rec);
+    return true;
+  };
+
+  Renderer.prototype.sceneSelect = function (rec, id, additive) {
+    var current = this.sceneSelectedIds(rec);
+    var next = additive ? current.slice() : [];
+    if (additive) {
+      var index = next.indexOf(String(id));
+      if (index >= 0) next.splice(index, 1);
+      else next.push(String(id));
+    } else {
+      next = [String(id)];
+    }
+    return this.sceneWriteSelection(rec, next, String(id));
+  };
+
+  Renderer.prototype.sceneSetSelection = function (rec, ids, additive) {
+    var current = this.sceneSelectedIds(rec);
+    var next = additive ? current.slice() : [];
+    (ids || []).forEach(function (id) {
+      if (next.indexOf(String(id)) < 0) next.push(String(id));
+    });
+    return this.sceneWriteSelection(rec, next, next.length ? next[next.length - 1] : "");
+  };
+
+  Renderer.prototype.sceneApplyValue = function (rec, value) {
+    if (!rec) return;
+    var before = rec.value && rec.value.objects || [];
+    var after = value && value.objects || [];
+    var beforeIds = before.map(function (object) { return String(object.id); }).join("\u0001");
+    var afterIds = after.map(function (object) { return String(object.id); }).join("\u0001");
+    rec.value = value;
+    if (beforeIds !== afterIds) {
+      this.sceneRender(rec);
+      return;
+    }
+    var self = this;
+    after.forEach(function (object) {
+      var item = rec.items[String(object.id)];
+      if (item) self.sceneUpdateItem(rec, item, object);
+    });
+    this.sceneApplyChrome(rec);
+    this.sceneSelectionRefresh(rec);
+  };
+
+  Renderer.prototype.sceneBeginTransaction = function (rec, label, context) {
+    if (typeof this.adapter.beginTransaction !== "function") return null;
+    try { return this.adapter.beginTransaction(label, context || {}); } catch (error) { return null; }
+  };
+
+  Renderer.prototype.sceneFinishTransaction = function (rec, token, ok) {
+    if (token === null || token === undefined) return;
+    var method = ok ? this.adapter.commitTransaction : this.adapter.abortTransaction;
+    if (typeof method === "function") {
+      try { method.call(this.adapter, token); } catch (error) { /* host cleanup */ }
+    }
+  };
+
+  Renderer.prototype.sceneCommit = function (rec, next, intent, token) {
+    var self = this;
+    if (!rec || !next) return false;
+    var previous = rec.value;
+    if (typeof this.adapter.historyCheckpoint === "function") {
+      try { this.adapter.historyCheckpoint(JSON.parse(JSON.stringify(previous)), rec.block, "scene"); } catch (error) { /* host history */ }
+    }
+    this.sceneApplyValue(rec, next);
+    var result;
+    try {
+      result = typeof this.adapter.sceneAction === "function"
+        ? this.adapter.sceneAction(intent, next, rec.block)
+        : this.setPath(rec.path, next, rec.block);
+    } catch (error) {
+      this.sceneFinishTransaction(rec, token, false);
+      this.sceneApplyValue(rec, previous);
+      this.adapter.announce("error", "Scene action failed: " + String(error && error.message || error));
+      return false;
+    }
+    if (result && typeof result.then === "function") {
+      return result.then(function (ok) {
+        self.sceneFinishTransaction(rec, token, ok !== false);
+        if (ok === false) self.sceneApplyValue(rec, previous);
+        else self.apply();
+        return ok !== false;
+      }).catch(function (error) {
+        self.sceneFinishTransaction(rec, token, false);
+        self.sceneApplyValue(rec, previous);
+        self.adapter.announce("error", "Scene action failed: " + String(error && error.message || error));
+        return false;
+      });
+    }
+    var ok = result !== false;
+    this.sceneFinishTransaction(rec, token, ok);
+    if (!ok) this.sceneApplyValue(rec, previous);
+    else this.apply();
+    return ok;
+  };
+
+  Renderer.prototype.scenePointerDown = function (rec, event) {
+    if (!rec) return;
+    if (event.button !== undefined && event.button !== 0) return;
+    var target = event.target;
+    if (target && target.closest && target.closest(".pui-scene-rename")) return;
+    if (rec.rename) this.sceneCommitRename(rec, false);
+    var rotate = target && target.closest ? target.closest(".pui-scene-rotate") : null;
+    if (rotate) {
+      var rotateId = rotate.closest("[data-pui-scene-id]");
+      this.sceneRotateDown(rec, event, rotateId && rotateId.getAttribute("data-pui-scene-id"));
+      return;
+    }
+    var objectEl = target && target.closest ? target.closest("[data-pui-scene-id]") : null;
+    if (objectEl) {
+      this.sceneObjectDown(rec, event, objectEl.getAttribute("data-pui-scene-id"));
+      return;
+    }
+    this.sceneMarqueeDown(rec, event);
+  };
+
+  Renderer.prototype.sceneObjectDown = function (rec, event, id) {
+    if (!rec || !id) return;
+    var object = rec.items[id] && rec.items[id].object;
+    if (!object || object.selectable === false) return;
+    var additive = !!(event.shiftKey || event.ctrlKey || event.metaKey);
+    if (event.preventDefault) event.preventDefault();
+    if (additive) {
+      this.sceneSelect(rec, id, true);
+      return;
+    }
+    if (!rec.selected[id]) this.sceneSelect(rec, id, false);
+    if (!this.sceneCanDrag(rec, object)) return;
+    var self = this;
+    var ids = this.sceneSelectedIds(rec);
+    if (!ids.length) return;
+    var origin = {};
+    ids.forEach(function (objectId) {
+      var item = rec.items[objectId];
+      if (item) origin[objectId] = {x: Number(item.object.x) || 0, y: Number(item.object.y) || 0};
+    });
+    var rect = rec.viewport.getBoundingClientRect ? rec.viewport.getBoundingClientRect() : {width: 1, height: 1};
+    rec.drag = {
+      ids: ids, origin: origin, startX: Number(event.clientX) || 0, startY: Number(event.clientY) || 0,
+      rect: rect, moved: false, pointerId: event.pointerId,
+      token: this.sceneBeginTransaction(rec, "scene.move", {ids: ids})
+    };
+    if (rec.viewport.setPointerCapture && event.pointerId !== undefined) {
+      try { rec.viewport.setPointerCapture(event.pointerId); } catch (error) { /* older webviews */ }
+    }
+  };
+
+  Renderer.prototype.sceneMarqueeDown = function (rec, event) {
+    if (!rec || !rec.viewport) return;
+    if (event.preventDefault) event.preventDefault();
+    var rect = rec.viewport.getBoundingClientRect ? rec.viewport.getBoundingClientRect() : {left: 0, top: 0, width: 1, height: 1};
+    var startX = (Number(event.clientX) || 0) - rect.left;
+    var startY = (Number(event.clientY) || 0) - rect.top;
+    rec.marqueeDrag = {
+      startX: startX, startY: startY, x: startX, y: startY,
+      additive: !!(event.shiftKey || event.ctrlKey || event.metaKey),
+      moved: false, pointerId: event.pointerId, rect: rect
+    };
+    rec.marquee.hidden = false;
+    rec.marquee.style.left = String(startX) + "px";
+    rec.marquee.style.top = String(startY) + "px";
+    rec.marquee.style.width = "0px";
+    rec.marquee.style.height = "0px";
+    if (rec.viewport.setPointerCapture && event.pointerId !== undefined) {
+      try { rec.viewport.setPointerCapture(event.pointerId); } catch (error) { /* older webviews */ }
+    }
+  };
+
+  Renderer.prototype.scenePointerMove = function (rec, event) {
+    if (!rec) return;
+    if (rec.rotate) {
+      this.sceneRotateMove(rec, event);
+      return;
+    }
+    if (rec.drag) {
+      this.sceneDragMove(rec, event);
+      return;
+    }
+    if (rec.marqueeDrag) this.sceneMarqueeMove(rec, event);
+  };
+
+  Renderer.prototype.sceneDragMove = function (rec, event) {
+    var drag = rec.drag;
+    if (!drag) return;
+    var dxPx = (Number(event.clientX) || 0) - drag.startX;
+    var dyPx = (Number(event.clientY) || 0) - drag.startY;
+    if (!drag.moved && Math.abs(dxPx) + Math.abs(dyPx) < 3) return;
+    if (event.preventDefault) event.preventDefault();
+    drag.moved = true;
+    var width = Math.max(1, Number(drag.rect.width) || 1);
+    var height = Math.max(1, Number(drag.rect.height) || 1);
+    var zoom = rec.camera && Number(rec.camera.zoom) > 0 ? Number(rec.camera.zoom) : 1;
+    var dx = dxPx / width / zoom;
+    var dy = dyPx / height / zoom;
+    var grid = rec.options.grid;
+    var gridSize = isObject(grid) ? Number(grid.size) : Number(grid);
+    var snapOn = isObject(grid) ? grid.snap !== false : grid !== false;
+    var snapModifier = isObject(grid) ? String(grid.snap_modifier || "") : "";
+    if (snapOn && snapModifier) snapOn = !!event[snapModifier + "Key"];
+    var snapX = snapOn && gridSize > 0 ? gridSize / (width * zoom) : 0;
+    var snapY = snapOn && gridSize > 0 ? gridSize / (height * zoom) : 0;
+    var clamp = rec.options.clamp !== false;
+    drag.next = drag.next || {};
+    drag.ids.forEach(function (id) {
+      var origin = drag.origin[id];
+      var item = rec.items[id];
+      if (!origin || !item) return;
+      var x = origin.x + dx;
+      var y = origin.y + dy;
+      if (snapX > 0) x = Math.round(x / snapX) * snapX;
+      if (snapY > 0) y = Math.round(y / snapY) * snapY;
+      if (clamp) {
+        x = Math.max(0, Math.min(1, x));
+        y = Math.max(0, Math.min(1, y));
+      }
+      drag.next[id] = {x: x, y: y};
+      item.el.style.left = String(x * 100) + "%";
+      item.el.style.top = String(y * 100) + "%";
+    });
+  };
+
+  Renderer.prototype.sceneMarqueeMove = function (rec, event) {
+    var drag = rec.marqueeDrag;
+    if (!drag) return;
+    if (event.preventDefault) event.preventDefault();
+    var x = Math.max(0, (Number(event.clientX) || 0) - drag.rect.left);
+    var y = Math.max(0, (Number(event.clientY) || 0) - drag.rect.top);
+    drag.x = x;
+    drag.y = y;
+    drag.moved = drag.moved || Math.abs(x - drag.startX) + Math.abs(y - drag.startY) >= 3;
+    var left = Math.min(drag.startX, x);
+    var top = Math.min(drag.startY, y);
+    rec.marquee.style.left = String(left) + "px";
+    rec.marquee.style.top = String(top) + "px";
+    rec.marquee.style.width = String(Math.abs(x - drag.startX)) + "px";
+    rec.marquee.style.height = String(Math.abs(y - drag.startY)) + "px";
+  };
+
+  Renderer.prototype.scenePointerUp = function (rec, event) {
+    if (!rec) return;
+    if (rec.rotate) {
+      this.sceneRotateUp(rec, event);
+      return;
+    }
+    if (rec.drag) {
+      this.sceneDragUp(rec, event);
+      return;
+    }
+    if (rec.marqueeDrag) this.sceneMarqueeUp(rec, event);
+  };
+
+  Renderer.prototype.scenePointerCancel = function (rec) {
+    if (!rec) return;
+    if (rec.drag) {
+      this.sceneFinishTransaction(rec, rec.drag.token, false);
+      rec.drag = null;
+      this.sceneRefresh(rec);
+    }
+    if (rec.rotate) {
+      this.sceneFinishTransaction(rec, rec.rotate.token, false);
+      rec.rotate = null;
+      this.sceneRefresh(rec);
+    }
+    if (rec.marqueeDrag) {
+      rec.marqueeDrag = null;
+      rec.marquee.hidden = true;
+    }
+  };
+
+  Renderer.prototype.sceneDragUp = function (rec) {
+    var drag = rec.drag;
+    if (!drag) return;
+    rec.drag = null;
+    if (rec.viewport.releasePointerCapture && drag.pointerId !== undefined) {
+      try { rec.viewport.releasePointerCapture(drag.pointerId); } catch (error) { /* older webviews */ }
+    }
+    if (!drag.moved || !drag.next) {
+      this.sceneFinishTransaction(rec, drag.token, false);
+      return;
+    }
+    var next = JSON.parse(JSON.stringify(rec.value));
+    (next.objects || []).forEach(function (object) {
+      var position = drag.next[String(object.id)];
+      if (!position) return;
+      object.x = position.x;
+      object.y = position.y;
+    });
+    var from = {};
+    Object.keys(drag.origin).forEach(function (id) { from[id] = drag.origin[id]; });
+    this.sceneCommit(rec, next, {op: "object.move", ids: drag.ids, from: from, to: drag.next, snap: !!rec.options.grid}, drag.token);
+  };
+
+  Renderer.prototype.sceneMarqueeUp = function (rec) {
+    var drag = rec.marqueeDrag;
+    if (!drag) return;
+    rec.marqueeDrag = null;
+    rec.marquee.hidden = true;
+    if (rec.viewport.releasePointerCapture && drag.pointerId !== undefined) {
+      try { rec.viewport.releasePointerCapture(drag.pointerId); } catch (error) { /* older webviews */ }
+    }
+    if (!drag.moved) {
+      if (!drag.additive) this.sceneWriteSelection(rec, [], "");
+      return;
+    }
+    var left = drag.rect.left + Math.min(drag.startX, drag.x);
+    var top = drag.rect.top + Math.min(drag.startY, drag.y);
+    var right = drag.rect.left + Math.max(drag.startX, drag.x);
+    var bottom = drag.rect.top + Math.max(drag.startY, drag.y);
+    var ids = [];
+    Object.keys(rec.items).forEach(function (id) {
+      var item = rec.items[id];
+      var box = item.el.getBoundingClientRect ? item.el.getBoundingClientRect() : null;
+      if (!box || !item.object || item.object.visible === false || item.object.selectable === false) return;
+      if (box.right < left || box.left > right || box.bottom < top || box.top > bottom) return;
+      ids.push(id);
+    });
+    this.sceneSetSelection(rec, ids, drag.additive);
+  };
+
+  Renderer.prototype.sceneRotateDown = function (rec, event, id) {
+    if (!rec || !id) return;
+    var item = rec.items[id];
+    if (!item || !this.sceneCanRotate(rec, item.object)) return;
+    if (event.preventDefault) event.preventDefault();
+    if (event.stopPropagation) event.stopPropagation();
+    if (!rec.selected[id]) this.sceneSelect(rec, id, false);
+    var ids = this.sceneSelectedIds(rec);
+    if (!ids.length) return;
+    var box = item.el.getBoundingClientRect ? item.el.getBoundingClientRect() : {left: 0, top: 0, width: 1, height: 1};
+    var cx = box.left + box.width / 2;
+    var cy = box.top + box.height / 2;
+    var rotations = {};
+    ids.forEach(function (objectId) {
+      var entry = rec.items[objectId];
+      if (entry && entry.object.rotatable !== false) rotations[objectId] = Number(entry.object.rotation) || 0;
+    });
+    var startAngle = Math.atan2((Number(event.clientY) || 0) - cy, (Number(event.clientX) || 0) - cx);
+    rec.rotate = {
+      ids: ids, rotations: rotations, cx: cx, cy: cy,
+      startAngle: startAngle, lastAngle: startAngle, accumulated: 0,
+      moved: false, pointerId: event.pointerId,
+      token: this.sceneBeginTransaction(rec, "scene.rotate", {ids: ids})
+    };
+    if (rec.viewport.setPointerCapture && event.pointerId !== undefined) {
+      try { rec.viewport.setPointerCapture(event.pointerId); } catch (error) { /* older webviews */ }
+    }
+  };
+
+  Renderer.prototype.sceneRotateMove = function (rec, event) {
+    var rotate = rec.rotate;
+    if (!rotate) return;
+    if (event.preventDefault) event.preventDefault();
+    var angle = Math.atan2((Number(event.clientY) || 0) - rotate.cy, (Number(event.clientX) || 0) - rotate.cx);
+    var Scene = global.PupitreScene;
+    var step = Scene && typeof Scene.angleDelta === "function"
+      ? Scene.angleDelta(rotate.lastAngle, angle)
+      : angle - rotate.lastAngle;
+    rotate.lastAngle = angle;
+    rotate.accumulated = (Number(rotate.accumulated) || 0) + step;
+    var delta = rotate.accumulated * 180 / Math.PI;
+    if (event.shiftKey) {
+      var snap = Number(rec.options.snap_angle) || 15;
+      delta = Math.round(delta / snap) * snap;
+    }
+    if (!rotate.moved && Math.abs(delta) < 1) return;
+    rotate.moved = true;
+    rotate.delta = delta;
+    rotate.next = {};
+    rotate.ids.forEach(function (id) {
+      var start = rotate.rotations[id];
+      var item = rec.items[id];
+      if (start === undefined || !item) return;
+      var value = start + delta;
+      rotate.next[id] = value;
+      var object = Object.assign({}, item.object, {rotation: value});
+      var self = this;
+      var anchor = isObject(object.anchor) ? object.anchor : {x: 0.5, y: 0.5};
+      var scale = Number(object.scale) > 0 ? Number(object.scale) : 1;
+      item.el.style.transformOrigin = String(anchor.x * 100) + "% " + String(anchor.y * 100) + "%";
+      item.el.style.transform = "translate(-" + String(anchor.x * 100) + "%, -" + String(anchor.y * 100) + "%) rotate(" + String(value) + "deg) scale(" + String(scale) + ")";
+    }, this);
+  };
+
+  Renderer.prototype.sceneRotateUp = function (rec) {
+    var rotate = rec.rotate;
+    if (!rotate) return;
+    rec.rotate = null;
+    if (rec.viewport.releasePointerCapture && rotate.pointerId !== undefined) {
+      try { rec.viewport.releasePointerCapture(rotate.pointerId); } catch (error) { /* older webviews */ }
+    }
+    if (!rotate.moved || !rotate.next) {
+      this.sceneFinishTransaction(rec, rotate.token, false);
+      return;
+    }
+    var next = JSON.parse(JSON.stringify(rec.value));
+    (next.objects || []).forEach(function (object) {
+      var value = rotate.next[String(object.id)];
+      if (value !== undefined) object.rotation = global.PupitreScene ? global.PupitreScene.normalizeAngle(value) : value;
+    });
+    this.sceneCommit(rec, next, {op: "object.rotate", ids: rotate.ids, delta: rotate.delta, rotation: rotate.next, snap: !!rec.options.snap_angle}, rotate.token);
+  };
+
+  Renderer.prototype.sceneStartRename = function (rec, id) {
+    if (!rec || rec.rename) return false;
+    var item = rec.items[String(id)];
+    if (!item || !this.sceneCanRename(rec, item.object)) return false;
+    var input = el("input", {type: "text", class: "pui-scene-rename", "aria-label": "Rename " + String(item.object.label || id)});
+    input.value = String(item.object.label || id);
+    item.el.classList.add("is-renaming");
+    if (item.labelEl) item.labelEl.hidden = true;
+    item.el.appendChild(input);
+    var self = this;
+    rec.rename = {id: String(id), input: input, labelEl: item.labelEl};
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") { event.preventDefault(); self.sceneCommitRename(rec, true); }
+      else if (event.key === "Escape") { event.preventDefault(); self.sceneCommitRename(rec, false); }
+    });
+    input.addEventListener("blur", function () { self.sceneCommitRename(rec, true); });
+    if (input.focus) {
+      try { input.focus({preventScroll: true}); } catch (error) { try { input.focus(); } catch (error2) { /* ignore */ } }
+    }
+    if (input.select) input.select();
+    return true;
+  };
+
+  Renderer.prototype.sceneCommitRename = function (rec, commit) {
+    var active = rec && rec.rename;
+    if (!active) return false;
+    rec.rename = null;
+    var item = rec.items[active.id];
+    if (active.input && active.input.parentNode) active.input.parentNode.removeChild(active.input);
+    if (item) item.el.classList.remove("is-renaming");
+    if (active.labelEl) active.labelEl.hidden = false;
+    if (!commit || !item) {
+      if (item && active.labelEl) active.labelEl.textContent = String(item.object.label || active.id);
+      return false;
+    }
+    var value = String(active.input.value || "").trim();
+    if (!value || value === String(item.object.label || active.id)) return false;
+    var next = JSON.parse(JSON.stringify(rec.value));
+    (next.objects || []).forEach(function (object) {
+      if (String(object.id) === active.id) object.label = value;
+    });
+    this.sceneCommit(rec, next, {op: "object.rename", id: active.id, label: value}, null);
+    return true;
+  };
+
+  Renderer.prototype.sceneNearest = function (rec, direction) {
+    var dir = String(direction || "");
+    var dx = dir === "left" ? -1 : dir === "right" ? 1 : 0;
+    var dy = dir === "up" ? -1 : dir === "down" ? 1 : 0;
+    if (!dx && !dy) return "";
+    var origin = rec.items[rec.focusId] && rec.items[rec.focusId].el.getBoundingClientRect
+      ? rec.items[rec.focusId].el.getBoundingClientRect()
+      : rec.viewport.getBoundingClientRect ? rec.viewport.getBoundingClientRect() : null;
+    if (!origin) return "";
+    var cx = origin.left + origin.width / 2;
+    var cy = origin.top + origin.height / 2;
+    var best = null;
+    Object.keys(rec.items).forEach(function (id) {
+      if (id === rec.focusId) return;
+      var item = rec.items[id];
+      if (!item || !item.el.getBoundingClientRect || item.object.visible === false || item.object.selectable === false) return;
+      var box = item.el.getBoundingClientRect();
+      var ox = box.left + box.width / 2 - cx;
+      var oy = box.top + box.height / 2 - cy;
+      if (dx && (dx > 0 ? ox <= 0 : ox >= 0)) return;
+      if (dy && (dy > 0 ? oy <= 0 : oy >= 0)) return;
+      var primary = dx ? Math.abs(ox) : Math.abs(oy);
+      var secondary = dx ? Math.abs(oy) : Math.abs(ox);
+      if (!best || primary < best.primary || (primary === best.primary && secondary < best.secondary)) {
+        best = {id: id, primary: primary, secondary: secondary};
+      }
+    });
+    return best ? best.id : "";
+  };
+
+  Renderer.prototype.sceneNudge = function (rec, direction, fast, fine) {
+    var ids = this.sceneSelectedIds(rec);
+    if (!ids.length && rec.focusId) ids = [rec.focusId];
+    if (!ids.length) return false;
+    var rect = rec.viewport.getBoundingClientRect ? rec.viewport.getBoundingClientRect() : {width: 1, height: 1};
+    var step = Number(rec.options.nudge) || 4;
+    if (fast) step = Number(rec.options.nudge_fast) || step * 10;
+    if (fine) step = step / 8;
+    var dx = direction === "left" ? -step / Math.max(1, rect.width) : direction === "right" ? step / Math.max(1, rect.width) : 0;
+    var dy = direction === "up" ? -step / Math.max(1, rect.height) : direction === "down" ? step / Math.max(1, rect.height) : 0;
+    var next = JSON.parse(JSON.stringify(rec.value));
+    var Scene = global.PupitreScene;
+    if (!Scene) return false;
+    Scene.moveObjects(next, ids, dx, dy, {clamp: rec.options.clamp !== false});
+    this.sceneCommit(rec, next, {op: "object.move", ids: ids, dx: dx, dy: dy}, null);
+    return true;
+  };
+
+  /** Double-clicking the rotate handle (or Home with the scene focused) homes
+   * every selected rotatable object to 0°, as one host transaction. */
+  Renderer.prototype.sceneHomeRotation = function (rec, fallbackId) {
+    var ids = this.sceneSelectedIds(rec);
+    if (!ids.length && fallbackId) ids = [String(fallbackId)];
+    if (!ids.length) return false;
+    var wanted = {};
+    ids.forEach(function (id) { wanted[String(id)] = true; });
+    var next = JSON.parse(JSON.stringify(rec.value));
+    var rotations = {};
+    (next.objects || []).forEach(function (object) {
+      var id = String(object.id);
+      if (!wanted[id] || object.locked === true || object.rotatable === false || object.visible === false) return;
+      if (Number(object.rotation) === 0) return;
+      object.rotation = 0;
+      rotations[id] = 0;
+    });
+    var rotationIds = Object.keys(rotations);
+    if (!rotationIds.length) return false;
+    this.sceneCommit(rec, next, {op: "object.rotate", ids: rotationIds, rotation: rotations, delta: 0}, null);
+    return true;
+  };
+
+  Renderer.prototype.sceneRotateKeyboard = function (rec, delta, snap) {
+    var ids = this.sceneSelectedIds(rec);
+    if (!ids.length && rec.focusId) ids = [rec.focusId];
+    if (!ids.length) return false;
+    var next = JSON.parse(JSON.stringify(rec.value));
+    var Scene = global.PupitreScene;
+    if (!Scene) return false;
+    var rotated = Scene.rotateObjects(next, ids, delta, snap ? {snap: Number(rec.options.snap_angle) || 15} : {});
+    if (!rotated) return false;
+    var rotations = {};
+    (next.objects || []).forEach(function (object) {
+      if (ids.indexOf(String(object.id)) < 0) return;
+      rotations[String(object.id)] = object.rotation;
+    });
+    this.sceneCommit(rec, next, {op: "object.rotate", ids: Object.keys(rotations), rotation: rotations, delta: delta, snap: !!snap}, null);
+    return true;
+  };
+
+  Renderer.prototype.sceneKeydown = function (rec, event) {
+    if (!rec || rec.rename) return;
+    var key = String(event.key || "");
+    var meta = !!(event.ctrlKey || event.metaKey);
+    if (key === "Escape") {
+      if (event.preventDefault) event.preventDefault();
+      this.sceneWriteSelection(rec, [], "");
+      return;
+    }
+    if (meta && String(key).toLowerCase() === "a") {
+      if (event.preventDefault) event.preventDefault();
+      this.sceneSetSelection(rec, this.sceneAllIds(rec), false);
+      return;
+    }
+    if (key === "F2") {
+      if (event.preventDefault) event.preventDefault();
+      if (rec.focusId) this.sceneStartRename(rec, rec.focusId);
+      return;
+    }
+    if (key === "Home") {
+      if (event.preventDefault) event.preventDefault();
+      this.sceneHomeRotation(rec, rec.focusId);
+      return;
+    }
+    if (key === "Enter" || key === " ") {
+      if (event.preventDefault) event.preventDefault();
+      if (rec.focusId) this.sceneSelect(rec, rec.focusId, meta);
+      return;
+    }
+    if (key === "ArrowLeft" || key === "ArrowRight" || key === "ArrowUp" || key === "ArrowDown") {
+      if (event.preventDefault) event.preventDefault();
+      var direction = key === "ArrowLeft" ? "left" : key === "ArrowRight" ? "right" : key === "ArrowUp" ? "up" : "down";
+      if (event.altKey) {
+        this.sceneNudge(rec, direction, !!event.shiftKey, !!event.ctrlKey);
+      } else {
+        var nearest = this.sceneNearest(rec, direction);
+        if (nearest) this.sceneFocus(rec, nearest);
+      }
+      return;
+    }
+    if (event.code === "BracketLeft" || event.code === "BracketRight") {
+      if (event.preventDefault) event.preventDefault();
+      this.sceneRotateKeyboard(rec, event.code === "BracketLeft" ? -1 : 1, !!event.shiftKey);
+    }
   };
 
   /** Local/live stage control surface. The host owns file access, rendering,
@@ -10843,13 +13674,15 @@
       var wrap = el("label", {class: "pui-switch"});
       var input = el("input", {type: "checkbox", id: id, "data-pui-bind": path});
       if (widget === "switch") input.setAttribute("role", "switch");
-      input.checked = !!this.value(rec);
+      var initialSwitch = this.value(rec);
+      input.checked = isMixedValue(initialSwitch) ? false : !!initialSwitch;
+      if (isMixedValue(initialSwitch)) { input.indeterminate = true; input.setAttribute("aria-checked", "mixed"); root.classList.add("is-mixed"); }
       input.addEventListener("change", function () { this.writeRecord(rec, input.checked); }.bind(this));
       var switchLabel = el("span", {text: this.labelText(field)});
       wrap.appendChild(switchLabel);
       wrap.appendChild(input);
       root.appendChild(wrap);
-      var switchReset = this.resetButton(field, path);
+      var switchReset = this.resetButton(field, path, rec);
       if (switchReset) {
         switchReset.classList.add("pui-switch-reset");
         rec.resetEl = switchReset;
@@ -10884,7 +13717,7 @@
         knobNumber.value = isMixedValue(initialKnobValue) ? "" : valueText(initialKnobValue, field);
         knobNumber.placeholder = isMixedValue(initialKnobValue) ? "—" : "";
         knobNumberRow.appendChild(knobNumber);
-        var knobReset = this.resetButton(field, path);
+        var knobReset = this.resetButton(field, path, rec);
         if (knobReset) {
           rec.resetEl = knobReset;
           knobReset.style.visibility = "hidden";
@@ -10923,7 +13756,7 @@
       } else if (widget !== "button" && widget !== "impulse") {
         var row = el("div", {class: "pui-control-row"});
         row.appendChild(control);
-        var reset = this.resetButton(field, path);
+        var reset = this.resetButton(field, path, rec);
         if (reset) {
           rec.resetEl = reset;
           reset.style.visibility = "hidden";
@@ -11093,6 +13926,41 @@
   Renderer.prototype.controlFor = function (field, widget, id, rec) {
     var self = this;
     var path = rec.path;
+    if (widget === "password") {
+      var passwordWrap = el("div", {class: "pui-password"});
+      var password = el("input", {type: "password", id: id, class: "pui-password-input", "data-pui-bind": path, autocomplete: "new-password"});
+      var passwordValue = this.value(rec);
+      password.value = isMixedValue(passwordValue) ? "" : valueText(passwordValue, field);
+      password.placeholder = isMixedValue(passwordValue) ? "—" : String(field.placeholder || "");
+      password.addEventListener("change", function () { self.writeRecord(rec, password.value); });
+      var reveal = el("button", {type: "button", class: "pui-password-reveal", text: "Show", "aria-label": "Show " + self.labelText(field)});
+      reveal.addEventListener("click", function () {
+        var shown = password.type === "text";
+        password.type = shown ? "password" : "text";
+        reveal.textContent = shown ? "Show" : "Hide";
+        reveal.setAttribute("aria-label", (shown ? "Show " : "Hide ") + self.labelText(field));
+      });
+      passwordWrap.appendChild(password);
+      passwordWrap.appendChild(reveal);
+      rec.password = {input: password, reveal: reveal};
+      rec.inputs = [password, reveal];
+      return passwordWrap;
+    }
+    if (widget === "progress") {
+      if (field.indeterminate) rec.root.classList.add("is-indeterminate");
+      var progressWrap = el("div", {class: "pui-progress" + (field.indeterminate ? " is-indeterminate" : "")});
+      var track = el("div", {class: "pui-progress-track", role: "progressbar"});
+      var fill = el("div", {class: "pui-progress-fill"});
+      var output = el("output", {class: "pui-progress-value"});
+      track.appendChild(fill);
+      progressWrap.appendChild(track);
+      progressWrap.appendChild(output);
+      rec.progress = {track: track, fill: fill, value: output};
+      rec.inputs = [];
+      rec.control = track;
+      this.applyProgress(rec, this.value(rec));
+      return progressWrap;
+    }
     if (widget === "range") {
       var vertical = String(field.orientation || "").toLowerCase() === "vertical";
       if (vertical) rec.root.classList.add("is-vertical");
@@ -11872,9 +14740,15 @@
       // Only toggle items are pressed controls. Links and momentary actions
       // (Reset, Share, …) must keep their native semantics.
       if (item.pressed !== undefined || item.pressed_bind !== undefined) {
-        rec.button.setAttribute("aria-pressed", pressed ? "true" : "false");
+        if (rec.button.getAttribute("role") === "menuitemcheckbox") {
+          rec.button.removeAttribute("aria-pressed");
+          rec.button.setAttribute("aria-checked", pressed ? "true" : "false");
+        } else {
+          rec.button.setAttribute("aria-pressed", pressed ? "true" : "false");
+        }
       } else {
         rec.button.removeAttribute("aria-pressed");
+        rec.button.removeAttribute("aria-checked");
       }
       rec.button.classList.toggle("is-pressed", pressed);
     }
@@ -11897,7 +14771,7 @@
     return {iconEl: iconEl, labelEl: labelEl, badgeEl: badgeEl};
   };
 
-  Renderer.prototype.buildToolbarItem = function (parent, item, mode) {
+  Renderer.prototype.buildToolbarItem = function (parent, item, mode, depth) {
     if (!isObject(item)) return null;
     var inMenu = mode === "menu";
     var contentItem = inMenu && item.icon_only ? Object.assign({}, item, {icon_only: false}) : item;
@@ -11920,7 +14794,7 @@
       return node;
     }
     if (item.kind === "menu") {
-      if (inMenu) return null;
+      if (inMenu) return this.buildSubmenuItem(parent, item, Number(depth) || 0);
       node = this.buildMenu(item);
       parent.appendChild(node);
       return node;
@@ -11950,6 +14824,10 @@
       if (inMenu) {
         node.setAttribute("role", "menuitem");
         node.tabIndex = -1;
+        if (item.shortcut) {
+          node.appendChild(el("span", {class: "pui-menu-shortcut", text: String(item.shortcut)}));
+          node.setAttribute("aria-keyshortcuts", String(item.shortcut));
+        }
         if (item.overflow_index !== undefined) node.setAttribute("data-pui-overflow-index", String(item.overflow_index));
       }
       if (item.icon_only && !inMenu) node.setAttribute("aria-label", this.toolbarText(item, "label"));
@@ -11966,8 +14844,14 @@
     node.setAttribute("data-pui-item", String(item.id || ""));
     node.__puiToolbar = true;
     if (inMenu) {
-      node.setAttribute("role", "menuitem");
+      var checkable = item.pressed !== undefined || item.pressed_bind !== undefined;
+      node.setAttribute("role", checkable ? "menuitemcheckbox" : "menuitem");
+      if (checkable) node.setAttribute("aria-checked", this.actionPressed(item) ? "true" : "false");
       node.tabIndex = -1;
+      if (item.shortcut) {
+        node.appendChild(el("span", {class: "pui-menu-shortcut", text: String(item.shortcut)}));
+        node.setAttribute("aria-keyshortcuts", String(item.shortcut));
+      }
       if (item.overflow_index !== undefined) node.setAttribute("data-pui-overflow-index", String(item.overflow_index));
     }
     var content = this.toolbarContent(contentItem, node);
@@ -12385,68 +15269,133 @@
     return root;
   };
 
-  Renderer.prototype.buildMenu = function (block) {
-    var self = this;
-    var root = el("div", {class: "pui-menu"});
-    var label = String(block.label || "Actions");
-    var popupId = this.id("menu-popup");
-    var trigger = el("button", {type: "button", class: "pui-button pui-menu-trigger", "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": popupId, "data-pui-tooltip": label});
-    if (block.id) trigger.setAttribute("data-pui-item", String(block.id));
-    var triggerContent = this.toolbarContent(block, trigger);
-    var triggerRec = Object.assign({kind: "action", root: trigger, button: trigger, item: block}, triggerContent);
-    this.toolbarRecords.push(triggerRec);
-    this.toolbarRefresh(triggerRec);
-    var popup = el("div", {class: "pui-menu-popup", role: "menu", "aria-label": label, id: popupId});
-    popup.setAttribute("hidden", "");
+  /* ── menus ──────────────────────────────────────────────────────────── */
+
+  /** Resolve a menu's items, including host arrays bound with `items_bind`.
+   * The list stays host data; it is never stored in the document. */
+  Renderer.prototype.menuItemsValue = function (block) {
     var items = isArray(block.items) ? block.items : [];
-    for (var i = 0; i < items.length; i++) {
-      var node = this.buildToolbarItem(popup, items[i], "menu");
-      var overflowIndex = isObject(items[i]) && items[i].overflow_index !== undefined ? items[i].overflow_index : i;
-      if (node) node.setAttribute("data-pui-overflow-index", String(overflowIndex));
-      if (node && node.getAttribute && node.getAttribute("role") === "menuitem") {
-        (function (control) {
-          control.addEventListener("click", function () {
-            close();
-            if (typeof document !== "undefined" && document.activeElement === control) trigger.focus();
-          });
-        })(node);
+    var bind = String(block.items_bind || "");
+    if (!bind) return items;
+    var value = typeof this.adapter.getValueFor === "function"
+      ? this.adapter.getValueFor(bind, block)
+      : this.adapter.getValue(bind);
+    if (isArray(value)) return value;
+    if (isObject(value) && isArray(value.items)) return value.items;
+    return [];
+  };
+
+  Renderer.prototype.menuItemSignature = function (item, depth) {
+    if (!isObject(item)) return item;
+    if (depth > 6) return null;
+    var kind = String(item.kind || "action");
+    if (kind === "menu") {
+      var self = this;
+      return [kind, String(item.id || ""), String(item.label || ""),
+        this.menuItemsValue(item).map(function (child) { return self.menuItemSignature(child, depth + 1); })];
+    }
+    return [kind, String(item.id || ""), String(item.label || ""), String(item.call || ""),
+      item.pressed === undefined ? null : !!item.pressed,
+      item.disabled === undefined ? null : !!item.disabled];
+  };
+
+  Renderer.prototype.menuSignature = function (block) {
+    var self = this;
+    return JSON.stringify(this.menuItemsValue(block).map(function (item) {
+      return self.menuItemSignature(item, 0);
+    }));
+  };
+
+  /** Direct items of one popup; nested submenu rows belong to their own popup. */
+  Renderer.prototype.menuItemNodes = function (popup) {
+    var found = popup && popup.querySelectorAll ? popup.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]') : [];
+    var out = [];
+    for (var i = 0; i < found.length; i++) {
+      var owner = null;
+      for (var walk = found[i].parentNode; walk && walk !== popup; walk = walk.parentNode) {
+        if (walk.classList && walk.classList.contains("pui-menu-popup")) { owner = walk; break; }
       }
+      if (!owner) out.push(found[i]);
     }
-    function menuItems() {
-      return Array.prototype.slice.call(popup.querySelectorAll('[role="menuitem"]'));
+    return out;
+  };
+
+  Renderer.prototype.resetSubmenus = function (popup) {
+    var subs = popup && popup.querySelectorAll ? popup.querySelectorAll(".pui-menu-popup.is-submenu") : [];
+    for (var i = 0; i < subs.length; i++) {
+      subs[i].setAttribute("hidden", "");
+      var row = subs[i].parentNode && subs[i].parentNode.querySelector
+        ? subs[i].parentNode.querySelector(".pui-menu-submenu-trigger")
+        : null;
+      if (row) row.setAttribute("aria-expanded", "false");
     }
-    function close() {
-      if (popup.hasAttribute("hidden")) return;
+  };
+
+  /** Close every popup in a menu tree without moving focus (used by Tab). */
+  Renderer.prototype.hideMenuTree = function (node) {
+    if (!node || !node.closest) return;
+    var self = this;
+    var popup = node.closest(".pui-menu-popup");
+    while (popup) {
+      self.resetSubmenus(popup);
       popup.setAttribute("hidden", "");
-      trigger.setAttribute("aria-expanded", "false");
-      if (typeof document !== "undefined" && document.removeEventListener) document.removeEventListener("mousedown", outside, true);
+      var parentPopup = popup.parentNode && popup.parentNode.closest
+        ? popup.parentNode.closest(".pui-menu-popup")
+        : null;
+      popup = parentPopup;
     }
-    function open() {
-      if (!popup.hasAttribute("hidden")) return;
-      popup.removeAttribute("hidden");
-      popup.classList.remove("is-align-end");
-      trigger.setAttribute("aria-expanded", "true");
-      // Flip to the trigger's end edge when the popup would cross the viewport.
-      if (typeof window !== "undefined" && popup.getBoundingClientRect) {
-        var triggerRect = root.getBoundingClientRect();
-        var popupWidth = popup.getBoundingClientRect().width;
-        if (triggerRect.left + popupWidth > window.innerWidth - 8) popup.classList.add("is-align-end");
-      }
-      if (typeof document !== "undefined" && document.addEventListener) document.addEventListener("mousedown", outside, true);
-      var first = menuItems()[0];
-      if (first) first.focus();
-    }
-    function outside(event) {
-      if (!root.contains(event.target)) close();
-    }
-    function keydown(event) {
-      var list = menuItems();
+    var root = node.closest(".pui-menu, .pui-appbar-menu");
+    var triggers = root && root.querySelectorAll ? root.querySelectorAll('.pui-menu-trigger[aria-expanded="true"]') : [];
+    for (var i = 0; i < triggers.length; i++) triggers[i].setAttribute("aria-expanded", "false");
+  };
+
+  Renderer.prototype.closeMenuTree = function (node, focus) {
+    if (!node || !node.closest) return;
+    var root = node.closest(".pui-menu, .pui-appbar-menu");
+    var topTrigger = root ? root.querySelector(".pui-menu-trigger") : null;
+    this.hideMenuTree(node);
+    if (focus && topTrigger) topTrigger.focus();
+  };
+
+  Renderer.prototype.bindMenuKeyboard = function (popup, options) {
+    var self = this;
+    options = options || {};
+    popup.addEventListener("keydown", function (event) {
+      var list = self.menuItemNodes(popup);
       var index = list.indexOf(document.activeElement);
-      if (event.key === "Escape") { close(); trigger.focus(); event.preventDefault(); return; }
+      var target = event.target;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (options.close) options.close();
+        if (options.trigger) options.trigger.focus();
+        return;
+      }
+      if (event.key === "ArrowLeft") {
+        if (options.parent) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (options.close) options.close();
+          if (options.trigger) options.trigger.focus();
+        } else if (options.menubar) {
+          event.preventDefault();
+          event.stopPropagation();
+          options.menubar.move(-1);
+        }
+        return;
+      }
+      if (event.key === "ArrowRight") {
+        if (options.menubar && !(target && target.closest && target.closest(".pui-menu-sub"))) {
+          event.preventDefault();
+          event.stopPropagation();
+          options.menubar.move(1);
+        }
+        return;
+      }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        if (popup.hasAttribute("hidden")) { open(); event.preventDefault(); return; }
         if (!list.length) return;
-        var next = event.key === "ArrowDown" ? (index + 1) % list.length : (index - 1 + list.length) % list.length;
+        var next = event.key === "ArrowDown"
+          ? (index + 1) % list.length
+          : (index - 1 + list.length) % list.length;
         list[next].focus();
         event.preventDefault();
       } else if (event.key === "Home" || event.key === "End") {
@@ -12454,29 +15403,421 @@
         list[event.key === "Home" ? 0 : list.length - 1].focus();
         event.preventDefault();
       } else if (event.key === "Tab") {
-        close();
+        if (options.hideTree) options.hideTree();
+        else if (options.close) options.close();
       }
+    });
+  };
+
+  Renderer.prototype.fillMenu = function (popup, block, depth) {
+    var self = this;
+    while (popup.firstChild) popup.removeChild(popup.firstChild);
+    var items = this.menuItemsValue(block);
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      var node = this.buildToolbarItem(popup, item, "menu", depth);
+      var overflowIndex = isObject(item) && item.overflow_index !== undefined ? item.overflow_index : i;
+      if (node) node.setAttribute("data-pui-overflow-index", String(overflowIndex));
+      if (node && node.getAttribute && (node.getAttribute("role") === "menuitem" || node.getAttribute("role") === "menuitemcheckbox") &&
+          !(node.classList && node.classList.contains("pui-menu-submenu-trigger"))) {
+        (function (control) {
+          control.addEventListener("click", function () {
+            var focusBack = typeof document !== "undefined" && document.activeElement === control;
+            self.closeMenuTree(control, focusBack);
+          });
+        })(node);
+      }
+    }
+  };
+
+  Renderer.prototype.buildSubmenuItem = function (parent, item, depth) {
+    if (depth >= 4) return null;
+    var self = this;
+    var label = this.toolbarText(item, "label") || String(item.id || "Menu");
+    var wrap = el("div", {class: "pui-menu-sub", role: "none"});
+    var popupId = this.id("menu-submenu");
+    var trigger = el("button", {
+      type: "button",
+      class: "pui-button pui-menu-item pui-menu-submenu-trigger",
+      role: "menuitem",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      "aria-controls": popupId
+    });
+    if (item.id) trigger.setAttribute("data-pui-item", String(item.id));
+    var contentItem = Object.assign({}, item, {icon_only: false});
+    var content = this.toolbarContent(contentItem, trigger);
+    trigger.appendChild(el("span", {class: "pui-menu-submenu-arrow", "aria-hidden": "true", text: "▸"}));
+    if (item.shortcut) {
+      trigger.appendChild(el("span", {class: "pui-menu-shortcut", text: String(item.shortcut)}));
+      trigger.setAttribute("aria-keyshortcuts", String(item.shortcut));
+    }
+    var popup = el("div", {class: "pui-menu-popup is-submenu", role: "menu", id: popupId, "aria-label": label});
+    popup.setAttribute("hidden", "");
+    wrap.appendChild(trigger);
+    wrap.appendChild(popup);
+    parent.appendChild(wrap);
+    var rec = Object.assign({kind: "action", root: trigger, button: trigger, item: contentItem}, content);
+    this.toolbarRecords.push(rec);
+    this.toolbarRefresh(rec);
+    this.fillMenu(popup, item, depth + 1);
+
+    function close() {
+      popup.setAttribute("hidden", "");
+      popup.style.removeProperty("top");
+      popup.style.removeProperty("bottom");
+      trigger.setAttribute("aria-expanded", "false");
+    }
+    function open() {
+      if (!popup.hasAttribute("hidden")) return;
+      var siblings = wrap.parentNode && wrap.parentNode.querySelectorAll
+        ? wrap.parentNode.querySelectorAll(".pui-menu-sub")
+        : [];
+      for (var si = 0; si < siblings.length; si++) {
+        if (siblings[si] === wrap) continue;
+        var siblingPopup = siblings[si].querySelector(".pui-menu-popup.is-submenu");
+        var siblingRow = siblings[si].querySelector(".pui-menu-submenu-trigger");
+        if (siblingPopup) siblingPopup.setAttribute("hidden", "");
+        if (siblingRow) siblingRow.setAttribute("aria-expanded", "false");
+      }
+      popup.removeAttribute("hidden");
+      popup.classList.remove("is-align-start");
+      popup.style.removeProperty("top");
+      popup.style.removeProperty("bottom");
+      trigger.setAttribute("aria-expanded", "true");
+      if (typeof window !== "undefined" && popup.getBoundingClientRect) {
+        var rect = popup.getBoundingClientRect();
+        if (rect.right > window.innerWidth - 8) popup.classList.add("is-align-start");
+        if (rect.bottom > window.innerHeight - 8) {
+          popup.style.top = "auto";
+          popup.style.bottom = "-5px";
+        }
+      }
+      var first = self.menuItemNodes(popup)[0];
+      if (first) first.focus();
     }
     trigger.addEventListener("click", function (event) {
       event.stopPropagation();
       if (popup.hasAttribute("hidden")) open(); else close();
     });
     trigger.addEventListener("keydown", function (event) {
+      if (event.key === "ArrowRight" || event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        open();
+      } else if (event.key === "ArrowLeft" || event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        trigger.focus();
+      }
+    });
+    this.bindMenuKeyboard(popup, {
+      trigger: trigger,
+      parent: true,
+      close: close,
+      hideTree: function () { self.hideMenuTree(popup); }
+    });
+    var hoverTimer = null;
+    var hoverCapable = typeof window === "undefined" || !window.matchMedia || !window.matchMedia("(hover: none)").matches;
+    if (hoverCapable) {
+      wrap.addEventListener("mouseenter", function () { hoverTimer = setTimeout(open, 120); });
+      wrap.addEventListener("mouseleave", function () {
+        if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+        hoverTimer = setTimeout(function () {
+          if (typeof document !== "undefined" && !nodeContains(wrap, document.activeElement)) close();
+        }, 220);
+      });
+    }
+    return trigger;
+  };
+
+  Renderer.prototype.createMenu = function (block, options) {
+    options = options || {};
+    var self = this;
+    var root = el("div", {class: options.rootClass || "pui-menu"});
+    var label = String(block.label || "Actions");
+    var popupId = this.id("menu-popup");
+    var trigger = el("button", {
+      type: "button",
+      class: "pui-button pui-menu-trigger",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      "aria-controls": popupId,
+      "data-pui-tooltip": label
+    });
+    if (options.menubar) {
+      trigger.setAttribute("role", "menuitem");
+      trigger.tabIndex = options.tabIndex === undefined ? -1 : Number(options.tabIndex);
+    }
+    if (block.id) trigger.setAttribute("data-pui-item", String(block.id));
+    var triggerContent = this.toolbarContent(block, trigger);
+    var triggerRec = Object.assign({kind: "action", root: trigger, button: trigger, item: block}, triggerContent);
+    this.toolbarRecords.push(triggerRec);
+    this.toolbarRefresh(triggerRec);
+    var popup = el("div", {class: "pui-menu-popup", role: "menu", "aria-label": label, id: popupId});
+    popup.setAttribute("hidden", "");
+    var rec = {
+      root: root, trigger: trigger, popup: popup, block: block, outside: null,
+      pageRecordIndex: this._pageRecordIndex, sectionRecordIndex: this._sectionRecordIndex,
+      visible: true, enabled: true
+    };
+    function close() {
+      if (popup.hasAttribute("hidden")) return;
+      self.resetSubmenus(popup);
+      popup.setAttribute("hidden", "");
+      trigger.setAttribute("aria-expanded", "false");
+      if (typeof document !== "undefined" && document.removeEventListener && rec.outside) {
+        document.removeEventListener("mousedown", rec.outside, true);
+      }
+    }
+    function open() {
+      if (!popup.hasAttribute("hidden")) return;
+      if (typeof options.onOpen === "function") options.onOpen();
+      popup.removeAttribute("hidden");
+      self.resetSubmenus(popup);
+      popup.classList.remove("is-align-end");
+      trigger.setAttribute("aria-expanded", "true");
+      if (typeof window !== "undefined" && popup.getBoundingClientRect) {
+        var triggerRect = root.getBoundingClientRect();
+        var popupWidth = popup.getBoundingClientRect().width;
+        if (triggerRect.left + popupWidth > window.innerWidth - 8) popup.classList.add("is-align-end");
+      }
+      if (typeof document !== "undefined" && document.addEventListener) document.addEventListener("mousedown", rec.outside, true);
+      var first = self.menuItemNodes(popup)[0];
+      if (first) first.focus();
+    }
+    rec.outside = function (event) { if (!nodeContains(root, event.target)) close(); };
+    rec.open = open;
+    rec.close = close;
+    this.fillMenu(popup, block, 0);
+    rec.refresh = function () {
+      var signature = self.menuSignature(block);
+      if (signature === rec.signature) return;
+      rec.signature = signature;
+      var wasOpen = !popup.hasAttribute("hidden");
+      self.fillMenu(popup, block, 0);
+      if (wasOpen) {
+        var first = self.menuItemNodes(popup)[0];
+        if (first) first.focus();
+      }
+    };
+    rec.signature = this.menuSignature(block);
+    this.bindMenuKeyboard(popup, {
+      trigger: trigger,
+      parent: false,
+      menubar: options.menubar || null,
+      close: close,
+      hideTree: function () { self.hideMenuTree(popup); }
+    });
+    trigger.addEventListener("click", function (event) {
+      event.stopPropagation();
+      if (popup.hasAttribute("hidden")) open(); else close();
+    });
+    trigger.addEventListener("keydown", function (event) {
+      if (options.menubar && popup.hasAttribute("hidden") && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
+        event.preventDefault();
+        event.stopPropagation();
+        options.menubar.move(event.key === "ArrowRight" ? 1 : -1);
+        return;
+      }
+      if (options.menubar && popup.hasAttribute("hidden") && (event.key === "Home" || event.key === "End")) {
+        event.preventDefault();
+        event.stopPropagation();
+        options.menubar.edge(event.key === "Home" ? 0 : -1);
+        return;
+      }
       if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         open();
       }
     });
-    popup.addEventListener("keydown", keydown);
     root.appendChild(trigger);
     root.appendChild(popup);
-    var rec = {
-      root: root, trigger: trigger, popup: popup, block: block, outside: outside,
-      pageRecordIndex: this._pageRecordIndex, sectionRecordIndex: this._sectionRecordIndex,
-      visible: true, enabled: true
-    };
     this.menuRecords.push(rec);
     this.shellCondition(block, root);
+    return {root: root, trigger: trigger, popup: popup, open: open, close: close, refresh: rec.refresh};
+  };
+
+  Renderer.prototype.buildMenu = function (block) {
+    return this.createMenu(block, {}).root;
+  };
+
+  Renderer.prototype.buildMenubar = function (menus, label) {
+    var self = this;
+    var root = el("div", {class: "pui-appbar-menus", role: "menubar", "aria-label": String(label || "Application menus")});
+    var entries = [];
+    var menubar = {
+      move: function (delta) {
+        if (!entries.length) return;
+        var current = -1;
+        for (var i = 0; i < entries.length; i++) {
+          if (nodeContains(entries[i].root, document.activeElement)) { current = i; break; }
+        }
+        if (current < 0) current = 0;
+        var next = (current + delta + entries.length) % entries.length;
+        var wasOpen = entries.some(function (entry) { return !entry.popup.hasAttribute("hidden"); });
+        entries.forEach(function (entry) { entry.close(); entry.trigger.tabIndex = -1; });
+        var target = entries[next];
+        target.trigger.tabIndex = 0;
+        target.trigger.focus();
+        if (wasOpen) target.open();
+      },
+      edge: function (which) {
+        if (!entries.length) return;
+        var wasOpen = entries.some(function (entry) { return !entry.popup.hasAttribute("hidden"); });
+        entries.forEach(function (entry) { entry.close(); entry.trigger.tabIndex = -1; });
+        var target = entries[which < 0 ? entries.length - 1 : 0];
+        target.trigger.tabIndex = 0;
+        target.trigger.focus();
+        if (wasOpen) target.open();
+      }
+    };
+    (menus || []).forEach(function (block, index) {
+      if (!isObject(block)) return;
+      var entry = self.createMenu(block, {
+        rootClass: "pui-appbar-menu",
+        menubar: menubar,
+        tabIndex: index === 0 ? 0 : -1,
+        onOpen: function () {
+          entries.forEach(function (other) {
+            if (other !== entry) other.close();
+            other.trigger.tabIndex = other === entry ? 0 : -1;
+          });
+        }
+      });
+      entries.push(entry);
+      root.appendChild(entry.root);
+    });
+    entries.forEach(function (entry) {
+      entry.trigger.addEventListener("focus", function () {
+        entries.forEach(function (other) { other.trigger.tabIndex = other === entry ? 0 : -1; });
+      });
+    });
+    return root;
+  };
+
+  Renderer.prototype.appbarValue = function (source, key) {
+    if (!isObject(source)) return source === undefined || source === null ? "" : String(source);
+    var bind = String(source[key + "_bind"] || "");
+    if (!bind) return source[key] === undefined || source[key] === null ? "" : String(source[key]);
+    var value = typeof this.adapter.getValueFor === "function"
+      ? this.adapter.getValueFor(bind, source)
+      : this.adapter.getValue(bind);
+    return value === undefined || value === null ? "" : String(value);
+  };
+
+  Renderer.prototype.appbarRefresh = function (rec) {
+    var bar = rec.block;
+    if (rec.brandLabelEl && isObject(bar.brand)) rec.brandLabelEl.textContent = this.appbarValue(bar.brand, "label");
+    if (rec.brandIconEl && isObject(bar.brand)) this.fillToolbarIcon(rec.brandIconEl, this.toolbarIcon(bar.brand));
+    if (rec.titleEl) rec.titleEl.textContent = this.appbarValue(bar, "title");
+    if (rec.subtitleEl) rec.subtitleEl.textContent = this.appbarValue(bar, "subtitle");
+    if (rec.headingEl) rec.headingEl.hidden = !rec.titleEl.textContent && !rec.subtitleEl.textContent;
+  };
+
+  Renderer.prototype.buildSearchBar = function () {
+    var searchBar = el("div", {class: "pui-search"});
+    if (this.searchEnabled) {
+      var searchInput = el("input", {type: "search", "aria-label": this.t("search.filter", "Filter parameters"), placeholder: this.t("search.filter", "Filter parameters")});
+      searchInput.value = this.searchQuery;
+      searchInput.addEventListener("input", function () { this.search(searchInput.value); }.bind(this));
+      searchBar.appendChild(searchInput);
+      this.searchInput = searchInput;
+    }
+    if (this.paletteEnabled) {
+      var commandsButton = el("button", {type: "button", class: "pui-button", text: this.t("search.commands", "Commands"), "aria-label": this.t("search.open", "Open command palette")});
+      commandsButton.addEventListener("click", this.openPalette.bind(this));
+      searchBar.appendChild(commandsButton);
+    }
+    return searchBar;
+  };
+
+  Renderer.prototype.buildAppbar = function (bar) {
+    if (!isObject(bar)) return null;
+    var self = this;
+    var name = bar.a11y && bar.a11y.name ? String(bar.a11y.name) : "Application bar";
+    var root = el("header", {class: "pui-appbar", role: "banner", "data-pui-appbar": String(bar.id || ""), "aria-label": name});
+    var barA11y = isObject(bar.a11y) ? bar.a11y : {};
+    if (barA11y.description) root.setAttribute("aria-description", String(barA11y.description));
+    else if (bar.help) root.setAttribute("aria-description", String(bar.help));
+    var record = {block: bar, root: root, brandLabelEl: null, brandIconEl: null, headingEl: null, titleEl: null, subtitleEl: null};
+    if (bar.brand) {
+      var brand = bar.brand;
+      var brandNode = el(isObject(brand) && brand.href ? "a" : "div", {class: "pui-appbar-brand"});
+      if (isObject(brand) && brand.href) brandNode.setAttribute("href", String(brand.href));
+      if (isObject(brand) && (brand.icon || brand.icon_bind)) {
+        var brandIcon = el("span", {class: "pui-appbar-brand-icon", "aria-hidden": "true"});
+        this.fillToolbarIcon(brandIcon, this.toolbarIcon(brand));
+        brandNode.appendChild(brandIcon);
+        record.brandIconEl = brandIcon;
+      }
+      var brandLabel = el("span", {class: "pui-appbar-brand-label"});
+      brandNode.appendChild(brandLabel);
+      root.appendChild(brandNode);
+      record.brandLabelEl = brandLabel;
+    }
+    var heading = el("div", {class: "pui-appbar-heading"});
+    var title = el("h1", {class: "pui-appbar-title"});
+    var subtitle = el("p", {class: "pui-appbar-subtitle"});
+    heading.appendChild(title);
+    heading.appendChild(subtitle);
+    root.appendChild(heading);
+    record.headingEl = heading;
+    record.titleEl = title;
+    record.subtitleEl = subtitle;
+    var menus = isArray(bar.menus) ? bar.menus : [];
+    if (menus.length) {
+      var menubar = this.buildMenubar(menus, name + " menus");
+      record.menubarEl = menubar;
+      root.appendChild(menubar);
+    }
+    if (menus.length) {
+      var compact = this.buildMenu({
+        kind: "menu",
+        id: String(bar.id || "appbar") + "-compact",
+        label: String(bar.compact_label || "Menu"),
+        icon: String(bar.compact_icon || "☰"),
+        items: menus.map(function (menu) { return Object.assign({kind: "menu"}, menu); })
+      });
+      compact.classList.add("pui-appbar-compact");
+      root.appendChild(compact);
+    }
+    var appbarSpacer = el("span", {class: "pui-appbar-spacer"});
+    root.appendChild(appbarSpacer);
+    if (this.searchMode === "appbar" && !this.appbarSearchAdded) {
+      this.appbarSearchAdded = true;
+      var appbarSearch = this.buildSearchBar();
+      appbarSearch.classList.add("pui-appbar-search");
+      root.insertBefore(appbarSearch, appbarSpacer);
+    }
+    var statusItems = isArray(bar.status) ? bar.status : [];
+    if (statusItems.length) {
+      var status = el("div", {class: "pui-appbar-status", role: "group", "aria-label": "Application status"});
+      statusItems.forEach(function (item) {
+        var entry = isObject(item) && !item.kind ? Object.assign({kind: "readout"}, item) : item;
+        self.buildToolbarItem(status, entry, "toolbar");
+      });
+      root.appendChild(status);
+    }
+    var actions = isArray(bar.actions) ? bar.actions : [];
+    if (actions.length) {
+      var actionBar = this.buildToolbar({
+        kind: "toolbar",
+        id: String(bar.id || "appbar") + "-actions",
+        items: actions,
+        align: "end",
+        overflow: bar.overflow || "none",
+        overflow_after: bar.overflow_after,
+        overflow_label: bar.overflow_label,
+        a11y: {name: "Application actions"}
+      });
+      actionBar.classList.add("pui-appbar-actions");
+      root.appendChild(actionBar);
+    }
+    this.appbarRecords.push(record);
+    this.shellCondition(bar, root);
+    this.appbarRefresh(record);
     return root;
   };
 
@@ -12877,18 +16218,33 @@
       rec.selectAll.setAttribute("aria-label", rec.keys.length ? "Select all visible rows" : "Select all rows");
     }
     if (rec.count) {
-      rec.count.textContent = rec.keys.length === rec.totalRows ? rec.totalRows + " rows" : rec.keys.length + " of " + rec.totalRows + " rows";
+      var rowLabel = function (count) { return count + (count === 1 ? " row" : " rows"); };
+      rec.count.textContent = rec.keys.length === rec.totalRows ? rowLabel(rec.totalRows) : rec.keys.length + " of " + rowLabel(rec.totalRows);
     }
     if (rec.table) {
-      rec.table.setAttribute("aria-rowcount", String(rec.keys.length + 1));
-      rec.table.setAttribute("aria-colcount", String((rec.headerCells || []).length + (rec.block.multi !== false ? 1 : 0)));
+      rec.table.setAttribute("aria-rowcount", String(rec.keys.length + (rec.groupCount || 0) + 1));
+      rec.table.setAttribute("aria-colcount", String((rec.headerCells || []).length + (rec.block.multi !== false ? 1 : 0) + (rec.rowActionCount || 0)));
     }
+  };
+
+  Renderer.prototype.tableRowAction = function (rec, action, key) {
+    var index = rec.keys.indexOf(String(key));
+    var row = index >= 0 ? rec.rows[index] : undefined;
+    var copy = Object.assign({}, action);
+    copy.args = Object.assign({}, isObject(action.args) ? action.args : {}, {
+      bind: String(rec.block.bind || ""),
+      selected: [String(key)],
+      item: String(key),
+      key: String(key),
+      row: row
+    });
+    return copy;
   };
 
   Renderer.prototype.tableRowEmpty = function (rec) {
     var block = rec.block;
     var columns = isArray(block.columns) ? block.columns : [];
-    var colspan = Math.max(1, columns.length + (block.multi !== false ? 1 : 0));
+    var colspan = Math.max(1, columns.length + (block.multi !== false ? 1 : 0) + (rec.rowActionCount || 0));
     var row = el("tr", {}, el("td", {colspan: colspan, class: "pui-table-empty-cell"}));
     if (rec.totalRows === 0 && isObject(block.empty)) row.firstChild.appendChild(this.buildBlock(block.empty));
     else row.firstChild.textContent = String(rec.totalRows === 0 ? (block.empty_text || "No rows.") : (block.empty_filter_text || "No matching rows."));
@@ -13115,6 +16471,9 @@
     var self = this;
     var block = rec.block;
     var columns = isArray(block.columns) ? block.columns.filter(isObject) : [];
+    var rowActions = isArray(block.row_actions) ? block.row_actions.filter(isObject) : [];
+    rec.rowActionCount = rowActions.length ? 1 : 0;
+    var colCount = columns.length + (block.multi !== false ? 1 : 0) + (rowActions.length ? 1 : 0);
     while (rec.body.firstChild) rec.body.removeChild(rec.body.firstChild);
     rec.rowEls = [];
     rec.checks = [];
@@ -13131,7 +16490,22 @@
     }
     var start = 0;
     var end = total;
-    var virtual = !!block.virtual;
+    var groupBy = String(block.group_by || "");
+    var virtual = !!block.virtual && !groupBy;
+    var groupState = rec.collapsedGroups || {};
+    var groupCounts = {};
+    var groupOrder = [];
+    if (groupBy) {
+      for (var gi = 0; gi < total; gi++) {
+        var gv = String(this.tableRowValue(rec.rows[gi], groupBy) || "");
+        if (!Object.prototype.hasOwnProperty.call(groupCounts, gv)) {
+          groupCounts[gv] = 0;
+          groupOrder.push(gv);
+        }
+        groupCounts[gv] += 1;
+      }
+    }
+    rec.groupCount = groupOrder.length;
     var rowHeight = Math.max(18, Number(block.row_height) || 32);
     var viewportHeight = Math.max(1, Number(block.height) || 320);
     if (rec.focusIndex >= total) rec.focusIndex = Math.max(0, total - 1);
@@ -13142,11 +16516,53 @@
       if (rec.focusIndex < start || rec.focusIndex >= end) rec.focusIndex = start;
     }
     if (virtual && start > 0) {
-      var top = el("tr", {class: "pui-table-spacer", "aria-hidden": "true"}, el("td", {colspan: columns.length + (block.multi !== false ? 1 : 0)}));
+      var top = el("tr", {class: "pui-table-spacer", "aria-hidden": "true"}, el("td", {colspan: colCount}));
       top.firstChild.style.height = String(start * rowHeight) + "px";
       rec.body.appendChild(top);
     }
-    for (var index = start; index < end; index++) {
+    var order = [];
+    if (groupBy) {
+      var grouped = {};
+      for (var bi = 0; bi < total; bi++) {
+        var bv = String(this.tableRowValue(rec.rows[bi], groupBy) || "");
+        if (!grouped[bv]) grouped[bv] = [];
+        grouped[bv].push(bi);
+      }
+      groupOrder.forEach(function (groupValue) { order = order.concat(grouped[groupValue] || []); });
+    } else {
+      for (var oi = start; oi < end; oi++) order.push(oi);
+    }
+    var lastGroup = null;
+    for (var oi = 0; oi < order.length; oi++) {
+      var index = order[oi];
+      if (groupBy) {
+        var groupValue = String(this.tableRowValue(rec.rows[index], groupBy) || "");
+        if (groupValue !== lastGroup) {
+          lastGroup = groupValue;
+          var collapsed = !!groupState[groupValue];
+          var groupButton = el("button", {type: "button", class: "pui-table-group-toggle", "aria-expanded": collapsed ? "false" : "true"});
+          groupButton.appendChild(el("span", {class: "pui-table-group-chevron", "aria-hidden": "true", text: collapsed ? "▸" : "▾"}));
+          groupButton.appendChild(el("span", {class: "pui-table-group-label", text: groupValue || "Ungrouped"}));
+          groupButton.appendChild(el("span", {class: "pui-table-group-count", text: String(groupCounts[groupValue]) + " rows"}));
+          var groupRows = (grouped[groupValue] || []).map(function (rowIndex) { return rec.rows[rowIndex]; });
+          var groupSummary = typeof self.adapter.groupSummary === "function"
+            ? self.adapter.groupSummary(groupValue, groupRows, rec.block)
+            : null;
+          if (isObject(groupSummary)) groupSummary = groupSummary.text;
+          if (groupSummary !== undefined && groupSummary !== null && String(groupSummary) !== "") {
+            groupButton.appendChild(el("span", {class: "pui-table-group-summary", text: String(groupSummary)}));
+          }
+          (function (groupKey) {
+            groupButton.addEventListener("click", function () {
+              rec.collapsedGroups[groupKey] = !rec.collapsedGroups[groupKey];
+              self.tableSaveGroups(rec);
+              self.tableRenderBody(rec);
+            });
+          })(groupValue);
+          rec.body.appendChild(el("tr", {class: "pui-table-group-row", "data-pui-group": groupValue}, el("td", {colspan: colCount}, groupButton)));
+        }
+        if (groupState[groupValue]) continue;
+      }
       (function (row, index) {
         var key = rec.keys[index];
         var tr = el("tr", {class: "pui-table-row", "data-pui-row": key, tabindex: String(index === (rec.focusIndex || 0) ? 0 : -1), role: "row", "aria-keyshortcuts": "F2"});
@@ -13187,6 +16603,22 @@
           }
           tr.appendChild(td);
         });
+        if (rowActions.length) {
+          var actionCell = el("td", {class: "pui-table-row-actions"});
+          rowActions.forEach(function (action) {
+            var rowAction = self.tableRowAction(rec, action, key);
+            var actionButton = el("button", {type: "button", class: "pui-button pui-table-row-action" + (action.style === "primary" ? " pui-primary" : action.style === "danger" ? " pui-danger" : ""), text: String(action.label || action.id || "Action")});
+            actionButton.disabled = !!action.disabled;
+            actionButton.setAttribute("aria-label", String(action.label || action.id || "Action") + " " + String(key));
+            actionButton.addEventListener("click", function (event) {
+              event.stopPropagation();
+              var live = self.tableRowAction(rec, action, key);
+              self.startAction(live, actionButton);
+            });
+            actionCell.appendChild(actionButton);
+          });
+          tr.appendChild(actionCell);
+        }
         tr.addEventListener("click", function (event) {
           if (event.target && event.target.tagName === "INPUT") return;
           self.tableToggle(rec, key, !!(event.metaKey || event.ctrlKey), !!event.shiftKey);
@@ -13208,11 +16640,18 @@
       })(rec.rows[index], index);
     }
     if (virtual && end < total) {
-      var bottom = el("tr", {class: "pui-table-spacer", "aria-hidden": "true"}, el("td", {colspan: columns.length + (block.multi !== false ? 1 : 0)}));
+      var bottom = el("tr", {class: "pui-table-spacer", "aria-hidden": "true"}, el("td", {colspan: colCount}));
       bottom.firstChild.style.height = String((total - end) * rowHeight) + "px";
       rec.body.appendChild(bottom);
     }
     this.tableUpdateHead(rec);
+  };
+
+  Renderer.prototype.tableSaveGroups = function (rec) {
+    var key = "pui.table.groups." + String(rec.block.storage_key || rec.block.id || rec.block.bind || "default");
+    try {
+      if (window.localStorage) window.localStorage.setItem(key, JSON.stringify(rec.collapsedGroups || {}));
+    } catch (error) { /* storage is optional */ }
   };
 
   Renderer.prototype.tableFocusRow = function (rec) {
@@ -13244,7 +16683,7 @@
     try { rowSignature = JSON.stringify(rows); } catch (error) { rowSignature = ""; }
     var viewChanged = keys.join("\u0001") !== rec.keys.join("\u0001");
     var sortOrFilter = !!this.tableSortState(rec).key || (!!block.filterable && !!this.tableFilterText(rec).trim());
-    if (viewChanged || (rowSignature !== rec.rowSignature && sortOrFilter)) {
+    if (viewChanged || (rowSignature !== rec.rowSignature && (sortOrFilter || !!block.group_by))) {
       rec.resetScroll = false;
       this.tableRebuild(rec);
       return;
@@ -13257,6 +16696,10 @@
     if (rec.filterInput && rec.filterInput.value !== filterText) rec.filterInput.value = filterText;
     for (var i = 0; i < rec.rowEls.length; i++) {
       var entry = rec.rowEls[i];
+      // The row set can stay key-stable while a cell value changes (route
+      // state/frames/FPS, a renamed output, …). Keep the row element's
+      // backing record in sync with the fresh host rows before patching cells.
+      if (rec.rows[entry.index] !== undefined) entry.row = rec.rows[entry.index];
       var selected = rec.selected.indexOf(entry.key) >= 0;
       entry.el.classList.toggle("is-selected", selected);
       entry.el.setAttribute("aria-selected", selected ? "true" : "false");
@@ -13295,6 +16738,7 @@
     rec.rowEls = [];
     rec.checks = [];
     rec.headerCells = [];
+    rec.rowActionCount = (isArray(block.row_actions) ? block.row_actions.filter(isObject) : []).length ? 1 : 0;
     rec.body.innerHTML = "";
     var columns = isArray(block.columns) ? block.columns : [];
     if (!columns.length) {
@@ -13323,7 +16767,9 @@
       var key = String(column.key || "");
       var sortable = !!block.sortable ? column.sortable !== false : column.sortable === true;
       var th = el("th", {scope: "col"});
-      if (column.width) th.style.width = String(column.width);
+      var width = self.tableColumnWidth(rec, column);
+      if (width) th.style.width = width;
+      if (block.column_resize) th.classList.add("is-resizable");
       if (sortable) {
         var button = el("button", {type: "button", class: "pui-table-sort", text: String(column.label || key || "")});
         var indicator = el("span", {class: "pui-table-sort-indicator", "aria-hidden": "true", text: sortState.key === key ? (sortState.dir === "desc" ? "▼" : "▲") : ""});
@@ -13337,13 +16783,87 @@
         rec.headerCells.push({th: th, key: key, sortable: false});
       }
       headRow.appendChild(th);
+      if (block.column_resize) th.appendChild(self.tableColumnResizeHandle(rec, column, th));
     });
+    if (rec.rowActionCount) {
+      headRow.appendChild(el("th", {scope: "col", class: "pui-table-row-actions-head", text: String(block.row_action_label || "Actions")}));
+    }
     rec.actions.innerHTML = "";
     rec.actionItems = this.tableActionItems(rec);
     if (rec.actionItems.length) rec.actions.appendChild(this.buildActions(rec.actionItems, "table"));
     if (rec.resetScroll && rec.viewport) rec.viewport.scrollTop = 0;
     rec.resetScroll = false;
     this.tableRenderBody(rec);
+  };
+
+  Renderer.prototype.tableStoreWidths = function (rec) {
+    if (!rec || !rec.block.column_resize) return;
+    try {
+      var key = "pui.table.widths." + String(rec.block.storage_key || rec.block.id || rec.block.bind || "default");
+      if (window.localStorage) window.localStorage.setItem(key, JSON.stringify(rec.columnWidths || {}));
+    } catch (error) { /* storage is optional */ }
+  };
+
+  Renderer.prototype.tableColumnWidth = function (rec, column) {
+    var key = String(column.key || "");
+    var value = rec.columnWidths && rec.columnWidths[key];
+    if (value === undefined || value === null || value === "") value = column.width;
+    if (value === undefined || value === null || value === "") return "";
+    return typeof value === "number" ? String(value) + "px" : String(value);
+  };
+
+  Renderer.prototype.tableResizeColumn = function (rec, key, width) {
+    var next = Math.max(60, Math.min(600, Math.round(width)));
+    rec.columnWidths[key] = next;
+    var header = rec.headerCells.find(function (entry) { return entry.key === key; });
+    if (header && header.th) header.th.style.width = String(next) + "px";
+    rec.table.style.tableLayout = "fixed";
+    this.tableStoreWidths(rec);
+    return next;
+  };
+
+  Renderer.prototype.tableColumnResizeHandle = function (rec, column, th) {
+    var self = this;
+    var key = String(column.key || "");
+    var handle = el("span", {class: "pui-table-resize", role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": "Resize " + String(column.label || key) + " column"});
+    var startX = 0, startWidth = 0;
+    var stop = function () {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      self.tableStoreWidths(rec);
+    };
+    var move = function (event) {
+      self.tableResizeColumn(rec, key, startWidth + (Number(event.clientX) - startX));
+    };
+    handle.addEventListener("pointerdown", function (event) {
+      if (event.button !== undefined && event.button !== 0) return;
+      event.preventDefault(); event.stopPropagation();
+      startX = Number(event.clientX);
+      startWidth = th.getBoundingClientRect ? th.getBoundingClientRect().width : 120;
+      rec.table.style.tableLayout = "fixed";
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", stop, {once: true});
+    });
+    handle.addEventListener("dblclick", function (event) {
+      event.preventDefault(); event.stopPropagation();
+      delete rec.columnWidths[key];
+      th.style.width = self.tableColumnWidth(rec, column);
+      self.tableStoreWidths(rec);
+    });
+    handle.addEventListener("keydown", function (event) {
+      var width = rec.columnWidths[key];
+      if (width === undefined) width = th.getBoundingClientRect ? th.getBoundingClientRect().width : 120;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault(); event.stopPropagation();
+        self.tableResizeColumn(rec, key, width + (event.key === "ArrowRight" ? 16 : -16));
+      } else if (event.key === "Home") {
+        event.preventDefault(); event.stopPropagation();
+        delete rec.columnWidths[key];
+        th.style.width = self.tableColumnWidth(rec, column);
+        self.tableStoreWidths(rec);
+      }
+    });
+    return handle;
   };
 
   Renderer.prototype.buildTable = function (block) {
@@ -13391,12 +16911,21 @@
     var rec = {
       root: root, block: block, table: table, headRow: headRow, body: body, actions: actions,
       viewport: viewport, filterInput: filterInput, count: count,
-      rows: [], keys: [], selected: [], rowEls: [], checks: [], actionItems: [], headerCells: [],
+      rows: [], keys: [], selected: [], rowEls: [], checks: [], actionItems: [], headerCells: [], rowActionCount: 0, collapsedGroups: {}, groupCount: 0,
       filterText: block.filter_text, sort: block.sort, totalRows: 0, resetScroll: true,
       focusIndex: 0, anchorIndex: null,
+      columnWidths: {},
       pageRecordIndex: this._pageRecordIndex, sectionRecordIndex: this._sectionRecordIndex,
       visible: true, enabled: true
     };
+    if (block.column_resize) {
+      table.classList.add("is-column-resizable");
+      var widthKey = "pui.table.widths." + String(block.storage_key || block.id || block.bind || "default");
+      try {
+        var storedWidths = window.localStorage && window.localStorage.getItem(widthKey);
+        if (storedWidths) rec.columnWidths = JSON.parse(storedWidths) || {};
+      } catch (error) { /* storage is optional */ }
+    }
     if (filterInput) {
       filterInput.value = this.tableFilterText(rec);
       filterInput.addEventListener("input", function () {
@@ -13426,6 +16955,10 @@
       else rec.focusIndex = Math.max(0, Math.min(rec.keys.length - 1, current + (key === "ArrowDown" ? 1 : -1)));
       self.tableFocusRow(rec);
     });
+    try {
+      var storedGroups = window.localStorage && window.localStorage.getItem("pui.table.groups." + String(block.storage_key || block.id || block.bind || "default"));
+      if (storedGroups) rec.collapsedGroups = JSON.parse(storedGroups) || {};
+    } catch (error) { /* storage is optional */ }
     this.tableRecords.push(rec);
     this.tableRebuild(rec);
     return rec.root;
@@ -13507,25 +17040,33 @@
       rec.options[i].classList.toggle("is-selected", on);
     }
     if (rec.actions) {
-      rec.actions.textContent = "";
-      rec.actionItems = (isArray(rec.block.actions) ? rec.block.actions : []).map(function (item) {
-        var copy = Object.assign({}, item);
-        copy.collection_bind = String(rec.block.bind || "");
-        copy.collection_selected = String(rec.block.selected || "");
-        copy.collection_items = rec.selectedKeys.slice();
-        copy.collection_item = rec.selectedKeys.length === 1 ? rec.selectedKeys[0] : undefined;
-        return copy;
-      });
-      if (rec.actionItems.length) rec.actions.appendChild(this.buildActions(rec.actionItems, "collection"));
-    }
-    if (rec.itemPanel) {
-      rec.itemPanel.textContent = "";
-      var selectedItem = null;
-      for (var s = 0; s < rec.items.length; s++) {
-        if (String(this.collectionKey(rec.block, rec.items[s], s)) === String(rec.selectedKeys[0])) selectedItem = rec.items[s];
+      var actionSignature = JSON.stringify(rec.selectedKeys);
+      if (rec.actionsSignature !== actionSignature) {
+        rec.actions.textContent = "";
+        // Action records are renderer records too; drop the previous
+        // collection action bar before building a new one, otherwise every
+        // selection change leaks another set of controls/records.
+        this.actions = this.actions.filter(function (action) {
+          return action.bar !== rec.actions;
+        });
+        rec.actionItems = (isArray(rec.block.actions) ? rec.block.actions : []).map(function (item) {
+          var copy = Object.assign({}, item);
+          copy.collection_bind = String(rec.block.bind || "");
+          copy.collection_selected = String(rec.block.selected || "");
+          copy.collection_items = rec.selectedKeys.slice();
+          copy.collection_item = rec.selectedKeys.length === 1 ? rec.selectedKeys[0] : undefined;
+          return copy;
+        });
+        var previousActionIndex = this._collectionRecordIndex;
+        var actionCollectionIndex = this.collectionRecords.indexOf(rec);
+        if (actionCollectionIndex >= 0) this._collectionRecordIndex = actionCollectionIndex;
+        if (rec.actionItems.length) rec.actions.appendChild(this.buildActions(rec.actionItems, "collection"));
+        this._collectionRecordIndex = previousActionIndex;
+        rec.actionsSignature = actionSignature;
       }
-      if (selectedItem) this.collectionBuildItem(rec, selectedItem, rec.itemPanel);
     }
+    var selectedKey = rec.selectedKeys.length ? String(rec.selectedKeys[0]) : "";
+    if (String(rec.itemPanelKey || "") !== selectedKey) this.collectionItemPanel(rec);
     this.collectionFocus(rec, focus);
   };
 
@@ -13649,18 +17190,111 @@
       return;
     }
     var activeKey = rec.optionKeys[rec.activeIndex];
-    this.render(this.doc);
-    var root = this.mount.querySelector('[data-pui-collection="' + bind.replace(/"/g, '\\"') + '"]');
-    var list = root && root.querySelector(".pui-collection-list");
-    if (list) {
-      var record = null;
-      for (var r = 0; r < this.collectionRecords.length; r++) if (this.collectionRecords[r].element === root) record = this.collectionRecords[r];
-      if (record) {
-        var at = record.optionKeys.indexOf(String(activeKey));
-        record.activeIndex = at >= 0 ? at : 0;
-        this.collectionFocus(record, true);
+    this.collectionSync(rec, true);
+    var at = rec.optionKeys.indexOf(String(activeKey));
+    rec.activeIndex = at >= 0 ? at : 0;
+    this.collectionFocus(rec, true);
+  };
+
+  Renderer.prototype.collectionBuildOption = function (rec, item, index) {
+    var self = this;
+    var block = rec.block;
+    var key = this.collectionKey(block, item, index);
+    var option = el("button", {type: "button", class: "pui-collection-option", role: "option", id: this.id("collection-option"), tabindex: "-1", "data-pui-key": String(key)});
+    var itemLabel = this.collectionLabel(item, key, block);
+    var labelEl = el("span", {class: "pui-collection-name", text: itemLabel});
+    option.appendChild(labelEl);
+    option.setAttribute("aria-selected", rec.selectedKeys.indexOf(String(key)) >= 0 ? "true" : "false");
+    if (rec.selectedKeys.indexOf(String(key)) >= 0) option.classList.add("is-selected");
+    option.addEventListener("click", function (event) {
+      rec.activeIndex = index;
+      self.collectionSelect(rec, index, event);
+    });
+    option.addEventListener("dblclick", function () { self.collectionRename(rec, index); });
+    rec.options.push(option);
+    rec.optionKeys.push(String(key));
+    rec.optionLabels.push(labelEl);
+    rec.list.appendChild(option);
+    return option;
+  };
+
+  Renderer.prototype.collectionSetEmpty = function (rec) {
+    if (rec.emptyEl && rec.emptyEl.parentNode) rec.emptyEl.parentNode.removeChild(rec.emptyEl);
+    rec.emptyEl = null;
+    if (rec.items.length) return;
+    var empty = isObject(rec.block.empty)
+      ? this.buildBlock(rec.block.empty)
+      : el("p", {class: "pui-collection-empty", text: "No items."});
+    rec.emptyEl = empty;
+    var before = rec.actions || rec.itemPanel || null;
+    if (before) rec.element.insertBefore(empty, before);
+    else rec.element.appendChild(empty);
+  };
+
+  Renderer.prototype.collectionItemPanel = function (rec) {
+    var selectedItem = null;
+    var selectedKey = rec.selectedKeys.length ? String(rec.selectedKeys[0]) : "";
+    for (var s = 0; s < rec.items.length; s++) {
+      if (String(this.collectionKey(rec.block, rec.items[s], s)) === selectedKey) {
+        selectedItem = rec.items[s];
+        break;
       }
     }
+    if (!selectedItem) {
+      if (rec.itemPanel && rec.itemPanel.parentNode) rec.itemPanel.parentNode.removeChild(rec.itemPanel);
+      rec.itemPanel = null;
+      rec.itemPanelKey = null;
+      return;
+    }
+    if (!rec.itemPanel) {
+      rec.itemPanel = el("div", {class: "pui-collection-item", role: "group", "aria-label": String(rec.block.label || "Selected item")});
+      rec.element.appendChild(rec.itemPanel);
+    }
+    var collectionIndex = this.collectionRecords.indexOf(rec);
+    var previousIndex = this._collectionRecordIndex;
+    if (collectionIndex >= 0) {
+      this._collectionRecordIndex = collectionIndex;
+      this.records = this.records.filter(function (record) { return record.collectionRecordIndex !== collectionIndex; });
+    }
+    rec.itemPanel.textContent = "";
+    this.collectionBuildItem(rec, selectedItem, rec.itemPanel);
+    this._collectionRecordIndex = previousIndex;
+    rec.itemPanelKey = selectedKey;
+  };
+
+  Renderer.prototype.collectionSync = function (rec, focus) {
+    if (!rec || rec.editing) return false;
+    var block = rec.block;
+    var items = this.collectionItems(block);
+    var selectedKeys = String(block.selected || "")
+      ? this.collectionSelection(block)
+      : rec.selectedKeys.slice();
+    var self = this;
+    var signature = JSON.stringify(items.map(function (item, index) {
+      var key = self.collectionKey(block, item, index);
+      return [String(key), self.collectionLabel(item, key, block)];
+    }));
+    var changed = signature !== rec.collectionSignature;
+    rec.selectedKeys = selectedKeys;
+    rec.items = items;
+    if (changed) {
+      var activeKey = rec.optionKeys[rec.activeIndex];
+      var scrollTop = rec.list.scrollTop || 0;
+      rec.list.textContent = "";
+      rec.options = [];
+      rec.optionKeys = [];
+      rec.optionLabels = [];
+      for (var i = 0; i < items.length; i++) this.collectionBuildOption(rec, items[i], i);
+      rec.collectionSignature = signature;
+      this.collectionSetEmpty(rec);
+      this.collectionItemPanel(rec);
+      var at = rec.optionKeys.indexOf(String(activeKey));
+      if (at < 0 && rec.selectedKeys.length) at = rec.optionKeys.indexOf(String(rec.selectedKeys[0]));
+      rec.activeIndex = at >= 0 ? at : (items.length ? 0 : -1);
+      rec.list.scrollTop = scrollTop;
+    }
+    this.collectionRefresh(rec, focus);
+    return changed;
   };
 
   Renderer.prototype.buildCollection = function (block) {
@@ -13680,6 +17314,11 @@
       })) : (items.length ? 0 : -1), anchorIndex: null, editing: null,
       pageRecordIndex: this._pageRecordIndex, sectionRecordIndex: this._sectionRecordIndex, visible: true, enabled: true
     };
+    rec.list = list;
+    rec.collectionSignature = "";
+    rec.actionsSignature = null;
+    rec.itemPanelKey = null;
+    rec.emptyEl = null;
     var previousCollectionIndex = this._collectionRecordIndex;
     this._collectionRecordIndex = this.collectionRecords.length;
     this.collectionRecords.push(rec);
@@ -13687,26 +17326,7 @@
     if (block.help) root.appendChild(el("p", {class: "pui-help", text: String(block.help)}));
     var head = el("div", {class: "pui-collection-head"}, el("h4", {text: title}));
     root.appendChild(head);
-    for (var i = 0; i < items.length; i++) {
-      (function (item, index) {
-        var key = self.collectionKey(block, item, index);
-        var option = el("button", {type: "button", class: "pui-collection-option", role: "option", id: self.id("collection-option"), tabindex: "-1", "data-pui-key": String(key)});
-        var itemLabel = self.collectionLabel(item, key, block);
-        var labelEl = el("span", {class: "pui-collection-name", text: itemLabel});
-        option.appendChild(labelEl);
-        option.setAttribute("aria-selected", selectedKeys.indexOf(String(key)) >= 0 ? "true" : "false");
-        if (selectedKeys.indexOf(String(key)) >= 0) option.classList.add("is-selected");
-        option.addEventListener("click", function (event) {
-          rec.activeIndex = index;
-          self.collectionSelect(rec, index, event);
-        });
-        option.addEventListener("dblclick", function () { self.collectionRename(rec, index); });
-        rec.options.push(option);
-        rec.optionKeys.push(String(key));
-        rec.optionLabels.push(labelEl);
-        list.appendChild(option);
-      })(items[i], i);
-    }
+    for (var i = 0; i < items.length; i++) this.collectionBuildOption(rec, items[i], i);
     list.addEventListener("keydown", function (event) {
       var key = String(event.key || "");
       if (rec.editing) return;
@@ -13730,25 +17350,14 @@
     });
     list.addEventListener("focus", function () { self.collectionFocus(rec); });
     root.appendChild(list);
-    rec.list = list;
-    if (!items.length) {
-      if (isObject(block.empty)) root.appendChild(this.buildBlock(block.empty));
-      else root.appendChild(el("p", {class: "pui-collection-empty", text: "No items."}));
-    }
+    if (!items.length) this.collectionSetEmpty(rec);
     rec.actions = null;
     rec.actionItems = [];
     if (isArray(block.actions) && block.actions.length) {
       rec.actions = el("div", {class: "pui-collection-actions"});
       root.appendChild(rec.actions);
     }
-    var selectedItem = null;
-    for (var s = 0; s < items.length; s++) if (String(this.collectionKey(block, items[s], s)) === String(selectedKeys[0])) selectedItem = items[s];
-    rec.itemPanel = null;
-    if (selectedItem) {
-      rec.itemPanel = el("div", {class: "pui-collection-item", role: "group", "aria-label": String(block.label || "Selected item")});
-      root.appendChild(rec.itemPanel);
-      this.collectionBuildItem(rec, selectedItem, rec.itemPanel);
-    }
+    this.collectionItemPanel(rec);
     this.collectionRefresh(rec);
     this._collectionRecordIndex = previousCollectionIndex;
     return root;
@@ -13767,6 +17376,8 @@
     var id = this.id("readout");
     var cap = caption(field, id);
     var output = el("output", {id: id, "data-pui-bind": String(field.bind || ""), class: "pui-readout-value", text: valueText(this.value(rec), field)});
+    var readoutTone = this.toolbarText(field, "tone");
+    if (readoutTone) output.setAttribute("data-tone", readoutTone);
     var row = el("div", {class: "pui-readout-row"}, cap, output);
     root.appendChild(row);
     if (field.help) {
@@ -13823,7 +17434,11 @@
       var record = {name: slot, block: block, container: container, host: host, instance: instance,
         pageRecordIndex: this._pageRecordIndex, sectionRecordIndex: this._sectionRecordIndex, collectionRecordIndex: this._collectionRecordIndex, visible: true, enabled: true};
       try {
-        if (typeof instance.mount === "function") instance.mount(container, host, block);
+        var mounted = typeof instance.mount === "function" ? instance.mount(container, host, block) : null;
+        if (mounted && (typeof mounted.update === "function" || typeof mounted.destroy === "function")) {
+          instance = mounted;
+          record.instance = instance;
+        }
         this.slotInstances.push(record);
         this.customRecords.push(record);
         return container;
@@ -14165,6 +17780,7 @@
     this._hashHandler = null;
     if (this._palette) this._palette.close();
     this.destroySlots();
+    this.destroyScenes();
     if (this.mount) while (this.mount.firstChild) this.mount.removeChild(this.mount.firstChild);
   };
 
@@ -14336,19 +17952,102 @@
     return bar;
   };
 
+  Renderer.prototype.actionPressed = function (item) {
+    if (!item || (item.pressed === undefined && item.pressed_bind === undefined)) return null;
+    var value = this.toolbarText(item, "pressed");
+    return value === "true" || value === "1" || value === "on";
+  };
+
+  Renderer.prototype.actionDisabled = function (item) {
+    if (!item) return false;
+    var dynamic = this.toolbarText(item, "disabled");
+    return valueTruthy(item.disabled) || valueTruthy(dynamic);
+  };
+
+  Renderer.prototype.actionHref = function (value) {
+    var text = String(value || "").trim();
+    if (!text) return "";
+    if (/^(https?:|mailto:|#|\/|\.)/i.test(text)) return text;
+    return "";
+  };
+
+  Renderer.prototype.actionRefresh = function (record) {
+    if (!record || !record.control || !record.block) return;
+    var item = record.block;
+    var label = this.toolbarText(item, "label") || String(item.id || "Action");
+    var title = this.toolbarText(item, "title") || (item.help ? String(item.help) : label);
+    var icon = this.toolbarIcon(item);
+    var hasIcon = this.toolbarHasIcon(icon);
+    if (record.iconEl) this.fillToolbarIcon(record.iconEl, icon);
+    if (record.labelEl) {
+      record.labelEl.textContent = label;
+      record.labelEl.hidden = !label || (item.icon_only && hasIcon);
+    }
+    if (record.badgeEl) {
+      var badge = this.toolbarText(item, "badge");
+      record.badgeEl.textContent = badge;
+      record.badgeEl.hidden = !badge;
+    }
+    if (record.control.title !== title) record.control.title = title;
+    if (item.icon_only) record.control.setAttribute("aria-label", label || title);
+    else if (record.control.tagName === "A") record.control.removeAttribute("aria-label");
+    var pressed = this.actionPressed(item);
+    var checkRole = record.control.getAttribute("role") === "menuitemcheckbox";
+    if (pressed !== null) {
+      if (checkRole) {
+        record.control.removeAttribute("aria-pressed");
+        record.control.setAttribute("aria-checked", pressed ? "true" : "false");
+      } else {
+        record.control.removeAttribute("aria-checked");
+        record.control.setAttribute("aria-pressed", pressed ? "true" : "false");
+      }
+      record.control.classList.toggle("is-pressed", pressed);
+    } else {
+      record.control.removeAttribute("aria-pressed");
+      record.control.removeAttribute("aria-checked");
+      record.control.classList.remove("is-pressed");
+    }
+    var tone = this.toolbarText(item, "tone");
+    if (tone) record.control.setAttribute("data-tone", tone);
+    else record.control.removeAttribute("data-tone");
+    if (record.control.tagName !== "A") record.control.disabled = this.actionDisabled(item);
+  };
+
   Renderer.prototype.addActionButton = function (bar, item) {
     if (!isObject(item)) return;
-    var button = el("button", {type: "button", class: "pui-button " + (item.style === "primary" ? "pui-primary" : item.style === "danger" ? "pui-danger" : ""), text: String(item.label || item.id || "Action")});
-    if (item.help) button.title = String(item.help);
-    if (item.color) button.style.setProperty("--pui-action-color", String(item.color));
-    button.disabled = !!item.disabled;
+    var href = this.actionHref(item.href);
+    var link = !!href && !item.call && !item.custom && !item.set && !item.bind;
+    var label = this.toolbarText(item, "label") || String(item.id || "Action");
+    var title = this.toolbarText(item, "title") || (item.help ? String(item.help) : label);
+    var control;
+    if (link) {
+      control = el("a", {class: "pui-button pui-action-link", href: href});
+      if (item.target) control.setAttribute("target", String(item.target));
+      control.setAttribute("rel", String(item.rel || "noopener noreferrer"));
+      if (item.download) control.setAttribute("download", String(item.download));
+    } else {
+      control = el("button", {type: "button", class: "pui-button"});
+      control.addEventListener("click", function () { this.startAction(item, control); }.bind(this));
+    }
+    if (item.style === "primary") control.classList.add("pui-primary");
+    if (item.style === "danger") control.classList.add("pui-danger");
+    if (item.color) control.style.setProperty("--pui-action-color", String(item.color));
+    control.title = title;
     var a11y = item.a11y || {};
-    if (a11y.name) button.setAttribute("aria-label", String(a11y.name));
-    if (a11y.description) button.setAttribute("aria-description", String(a11y.description));
-    button.addEventListener("click", function () { this.startAction(item, button); }.bind(this));
-    bar.appendChild(button);
-    this.actions.push({control: button, block: item, bar: bar, status: null, pageRecordIndex: this._pageRecordIndex, sectionRecordIndex: this._sectionRecordIndex, collectionRecordIndex: this._collectionRecordIndex});
-    return button;
+    if (a11y.name) control.setAttribute("aria-label", String(a11y.name));
+    if (a11y.description) control.setAttribute("aria-description", String(a11y.description));
+    var iconEl = el("span", {class: "pui-action-icon", "aria-hidden": "true"});
+    var labelEl = el("span", {class: "pui-action-label", text: label});
+    var badgeEl = el("span", {class: "pui-action-badge"});
+    control.appendChild(iconEl);
+    control.appendChild(labelEl);
+    control.appendChild(badgeEl);
+    bar.appendChild(control);
+    var record = {control: control, block: item, bar: bar, status: null, iconEl: iconEl, labelEl: labelEl, badgeEl: badgeEl,
+      pageRecordIndex: this._pageRecordIndex, sectionRecordIndex: this._sectionRecordIndex, collectionRecordIndex: this._collectionRecordIndex};
+    this.actions.push(record);
+    this.actionRefresh(record);
+    return control;
   };
 
   Renderer.prototype.startAction = function (item, button) {
@@ -14446,21 +18145,36 @@
     for (var i = 0; i < this.actions.length; i++) if (this.actions[i].control === button) record = this.actions[i];
     var args = Object.assign({}, isObject(item.args) ? item.args : {}, extraArgs || {});
     var payload = Object.assign({}, item, {args: args});
-    var original = button.textContent;
+    var original = record && record.labelEl ? record.labelEl.textContent : button.textContent;
     if (item.pending) {
       button.disabled = true;
       button.setAttribute("aria-busy", "true");
-      button.textContent = String(item.pending);
+      if (record && record.labelEl) record.labelEl.textContent = String(item.pending);
+      else button.textContent = String(item.pending);
     }
     var finish = function (ok, detail) {
-      button.disabled = !!item.disabled;
+      button.disabled = record && record.control && record.control.tagName === "A" ? false : self.actionDisabled(item);
       button.removeAttribute("aria-busy");
-      if (!button.__puiToolbar) button.textContent = original;
+      if (record && record.labelEl) record.labelEl.textContent = original;
+      else if (!button.__puiToolbar) button.textContent = original;
       var message = ok ? String(item.result || "") : String(detail || item.error || "Action failed");
-      self.actionStatus(record, message, !ok);
+      if (!item.quiet && !(record && record.macro)) self.actionStatus(record, message, !ok);
+      else if (record && record.status) record.status.hidden = true;
       if (message) self.adapter.announce(ok ? "success" : "error", message);
       if (ok && item.collection_bind && self.doc) {
-        self.render(self.doc);
+        var collection = null;
+        for (var ci = 0; ci < self.collectionRecords.length; ci++) {
+          if (String(self.collectionRecords[ci].block.bind || "") === String(item.collection_bind)) {
+            collection = self.collectionRecords[ci];
+            break;
+          }
+        }
+        if (collection) {
+          self.collectionSync(collection, true);
+          self.apply();
+        } else {
+          self.render(self.doc);
+        }
       } else {
         self.apply();
       }
@@ -14730,13 +18444,16 @@
     cancel.focus();
   };
 
-  Renderer.prototype.resetButton = function (field, path) {
+  Renderer.prototype.resetButton = function (field, path, rec) {
     var target;
     if (isObject(field.reset) && Object.prototype.hasOwnProperty.call(field.reset, "value")) target = field.reset.value;
     else if (Object.prototype.hasOwnProperty.call(field, "default")) target = field.default;
     else return null;
     var button = el("button", {type: "button", class: "pui-reset", text: "↺", "aria-label": "Reset " + this.labelText(field) + " to default"});
-    button.addEventListener("click", function () { this.write(path, target); }.bind(this));
+    button.addEventListener("click", function () {
+      if (rec) this.writeRecord(rec, target);
+      else this.write(path, target);
+    }.bind(this));
     return button;
   };
 
@@ -14841,6 +18558,7 @@
   };
 
   Renderer.prototype.value = function (rec) {
+    if (rec && rec.inspector) return this.inspectorValue(rec);
     var value = typeof this.adapter.getValueFor === "function"
       ? this.adapter.getValueFor(rec.path, rec.block)
       : this.adapter.getValue(rec.path);
@@ -14954,6 +18672,7 @@
   };
 
   Renderer.prototype.writeRecord = function (rec, value) {
+    if (rec && rec.inspector) return this.inspectorWrite(rec, value);
     if (rec.collection && rec.collection.items && rec.collection.item) {
       var writeResult = typeof this.adapter.setCollectionItem === "function"
         ? this.adapter.setCollectionItem(rec.collection.bind, rec.collection.key, rec.rawBind, value, rec.block)
@@ -15000,6 +18719,9 @@
   };
 
   Renderer.prototype.apply = function () {
+    for (var ir = 0; ir < this.inspectorRecords.length; ir++) this.inspectorRefresh(this.inspectorRecords[ir]);
+    for (var lr = 0; lr < this.layersRecords.length; lr++) this.layersRefresh(this.layersRecords[lr]);
+    for (var rr = 0; rr < this.rectsRecords.length; rr++) this.rectsRefresh(this.rectsRecords[rr]);
     for (var sf = 0; sf < this.schemaFormRecords.length; sf++) {
       this.schemaFormRefresh(this.schemaFormRecords[sf]);
     }
@@ -15014,6 +18736,12 @@
     for (var tb = 0; tb < this.toolbarRecords.length; tb++) {
       this.toolbarRefresh(this.toolbarRecords[tb]);
     }
+    for (var ab = 0; ab < this.appbarRecords.length; ab++) this.appbarRefresh(this.appbarRecords[ab]);
+    for (var mr = 0; mr < this.menuRecords.length; mr++) {
+      if (typeof this.menuRecords[mr].refresh === "function") this.menuRecords[mr].refresh();
+    }
+    for (var ar = 0; ar < this.actions.length; ar++) this.actionRefresh(this.actions[ar]);
+    for (var mac = 0; mac < this.macroRecords.length; mac++) this.macroRefresh(this.macroRecords[mac]);
     for (var sb = 0; sb < this.statusRecords.length; sb++) {
       var statusRec = this.statusRecords[sb];
       for (var sv = 0; sv < statusRec.values.length; sv++) {
@@ -15024,6 +18752,9 @@
     }
     for (var t = 0; t < this.tableRecords.length; t++) {
       this.tableRefresh(this.tableRecords[t]);
+    }
+    for (var cor = 0; cor < this.collectionRecords.length; cor++) {
+      this.collectionSync(this.collectionRecords[cor], false);
     }
     for (var hr = 0; hr < this.historyRecords.length; hr++) {
       this.historyRefresh(this.historyRecords[hr]);
@@ -15084,11 +18815,30 @@
         codeRec.text = liveText;
         codeRec.area.value = liveText;
         codeRec.setHighlight(liveText);
+        if (codeRec.block.follow) {
+          // Textarea scrollHeight can lag the value assignment by one layout;
+          // follow after the browser has measured the new log lines.
+          var follow = function () {
+            codeRec.area.scrollTop = codeRec.area.scrollHeight;
+            codeRec.setHighlight(codeRec.area.value);
+          };
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(follow);
+          else setTimeout(follow, 0);
+        }
         codeRec.setStatus("Updated from host.", false);
       }
     }
     for (var pr = 0; pr < this.presetRecords.length; pr++) {
       this.presetRefresh(this.presetRecords[pr]);
+    }
+    for (var tr = 0; tr < this.treeRecords.length; tr++) this.treeRefresh(this.treeRecords[tr]);
+    for (var sc = 0; sc < this.sceneRecords.length; sc++) {
+      var sceneRec = this.sceneRecords[sc];
+      // A host apply (status tick, appbar value, panel refresh) must not reset
+      // a scene object/camera while the user is mid-gesture.
+      if (sceneRec.drag || sceneRec.rotate || sceneRec.marqueeDrag || sceneRec.rename) continue;
+      this.sceneRefresh(sceneRec);
+      this.sceneApplyCamera(sceneRec);
     }
     this.refreshConditions();
     this.layoutToolbars();
@@ -15159,6 +18909,39 @@
     }
   };
 
+  Renderer.prototype.applyProgress = function (rec, value) {
+    if (!rec || !rec.progress) return;
+    var field = rec.block;
+    if (field.indeterminate) {
+      var indeterminateText = String(field.indeterminate_text || "Working…");
+      rec.root.classList.add("is-indeterminate");
+      rec.progress.fill.style.width = "";
+      rec.progress.value.textContent = indeterminateText;
+      rec.progress.track.removeAttribute("aria-valuenow");
+      rec.progress.track.setAttribute("aria-valuetext", indeterminateText);
+      rec.progress.track.setAttribute("data-tone", String(field.tone || "info"));
+      return;
+    }
+    rec.root.classList.remove("is-indeterminate");
+    var min = field.min !== undefined ? Number(field.min) : 0;
+    var max = field.max !== undefined ? Number(field.max) : 1;
+    if (!isFinite(min)) min = 0;
+    if (!isFinite(max) || max <= min) max = min + 1;
+    var mixed = isMixedValue(value);
+    var number = Number(value);
+    var ratio = mixed || !isFinite(number) ? 0 : Math.max(0, Math.min(1, (number - min) / (max - min)));
+    var text = mixed ? "—" : (field.unit === "%" ? Math.round(ratio * 100) + "%"
+      : field.unit ? formatNumeric(number, field) + " " + field.unit : Math.round(ratio * 100) + "%");
+    rec.progress.fill.style.width = String(ratio * 100) + "%";
+    rec.progress.value.textContent = text;
+    rec.progress.track.setAttribute("aria-valuemin", String(min));
+    rec.progress.track.setAttribute("aria-valuemax", String(max));
+    rec.progress.track.setAttribute("aria-valuenow", mixed ? String(min) : String(number));
+    rec.progress.track.setAttribute("aria-valuetext", text);
+    rec.progress.track.setAttribute("data-tone", String(field.tone || (mixed ? "warning" : "info")));
+    rec.root.classList.toggle("is-mixed", mixed);
+  };
+
   Renderer.prototype.applyRecord = function (rec) {
     var value = this.value(rec);
     if (value === undefined) return;
@@ -15190,7 +18973,13 @@
       return;
     }
     if (rec.widget === "number") {
-      if (active !== rec.control) rec.control.value = String(Number(value));
+      if (isMixedValue(value)) {
+        if (active !== rec.control) { rec.control.value = ""; rec.control.placeholder = "—"; }
+        rec.root.classList.add("is-mixed");
+        return;
+      }
+      rec.root.classList.remove("is-mixed");
+      if (active !== rec.control) { rec.control.value = String(Number(value)); rec.control.placeholder = rec.block.placeholder || ""; }
       return;
     }
     if (rec.widget === "file") {
@@ -15202,6 +18991,8 @@
       return;
     }
     if (rec.widget === "select") {
+      if (isMixedValue(value)) { rec.control.selectedIndex = -1; rec.root.classList.add("is-mixed"); return; }
+      rec.root.classList.remove("is-mixed");
       var opts = this.optionsFor(rec.block);
       for (var i = 0; i < opts.length; i++) if (equal(opts[i].value, value)) { rec.control.selectedIndex = i; break; }
       return;
@@ -15209,12 +19000,29 @@
     if (rec.widget === "radio") {
       var radioOptions = optionList(rec.block);
       rec.inputs.forEach(function (input, index) {
-        input.checked = equal(radioOptions[index] ? radioOptions[index].value : input.value, value);
+        input.checked = !isMixedValue(value) && equal(radioOptions[index] ? radioOptions[index].value : input.value, value);
       });
+      rec.root.classList.toggle("is-mixed", isMixedValue(value));
+      return;
+    }
+    if (rec.widget === "password") {
+      if (isMixedValue(value)) {
+        if (active !== rec.control) { rec.control.value = ""; rec.control.placeholder = "—"; }
+        rec.root.classList.add("is-mixed");
+        return;
+      }
+      rec.root.classList.remove("is-mixed");
+      if (active !== rec.control) { rec.control.value = valueText(value, rec.block); rec.control.placeholder = rec.block.placeholder || ""; }
       return;
     }
     if (rec.widget === "text" || rec.widget === "textarea" || rec.widget === "json") {
-      if (active !== rec.control && active !== rec.edit) rec.control.value = valueText(value, rec.block);
+      if (isMixedValue(value)) {
+        if (active !== rec.control && active !== rec.edit) { rec.control.value = ""; rec.control.placeholder = "—"; }
+        rec.root.classList.add("is-mixed");
+        return;
+      }
+      rec.root.classList.remove("is-mixed");
+      if (active !== rec.control && active !== rec.edit) { rec.control.value = valueText(value, rec.block); rec.control.placeholder = rec.block.placeholder || ""; }
       return;
     }
     if (rec.widget === "color") {
@@ -15248,12 +19056,24 @@
       rec.inputs.forEach(function (input) { input.checked = (mask & Number(input.getAttribute("data-pui-bit"))) !== 0; });
       return;
     }
-    if (rec.widget === "switch" || rec.widget === "checkbox") {
-      rec.control.checked = !!value;
-      rec.control.setAttribute("aria-checked", rec.control.checked ? "true" : "false");
+    if (rec.widget === "progress") {
+      this.applyProgress(rec, value);
       return;
     }
-    if (rec.readout) rec.readout.textContent = valueText(value, rec.block);
+    if (rec.widget === "switch" || rec.widget === "checkbox") {
+      var switchMixed = isMixedValue(value);
+      rec.control.checked = switchMixed ? false : !!value;
+      rec.control.indeterminate = switchMixed;
+      rec.control.setAttribute("aria-checked", switchMixed ? "mixed" : (rec.control.checked ? "true" : "false"));
+      rec.root.classList.toggle("is-mixed", switchMixed);
+      return;
+    }
+    if (rec.readout) {
+      rec.readout.textContent = isMixedValue(value) ? "—" : valueText(value, rec.block);
+      var readoutTone = this.toolbarText(rec.block, "tone");
+      if (readoutTone) rec.readout.setAttribute("data-tone", readoutTone);
+      else rec.readout.removeAttribute("data-tone");
+    }
   };
 
   Renderer.prototype.updateModified = function (rec) {
@@ -15261,7 +19081,7 @@
     var value = this.value(rec);
     var mixed = isMixedValue(value);
     var def = defaultValueOf(rec.block);
-    var modified = !mixed && def !== undefined && !equal(value, def);
+    var modified = def !== undefined && (mixed || !equal(value, def));
     rec.root.classList.toggle("is-modified", modified);
     rec.root.classList.toggle("is-mixed", mixed);
     if (rec.resetEl) {
@@ -15298,6 +19118,25 @@
       page.enabled = this.conditionOk(page.page.enabled_when);
       if (page.tab) page.tab.hidden = !page.visible;
     }
+    for (var sh = 0; sh < this.shellRecords.length; sh++) {
+      var shellRec = this.shellRecords[sh];
+      shellRec.visible = this.conditionOk(shellRec.block.visible_when);
+      shellRec.enabled = this.conditionOk(shellRec.block.enabled_when) &&
+        groupEnabled(this.pageRecords, shellRec.pageRecordIndex) &&
+        groupEnabled(this.sectionRecords, shellRec.sectionRecordIndex);
+      shellRec.root.hidden = !shellRec.visible;
+      if (shellRec.enabled) shellRec.root.removeAttribute("aria-disabled");
+      else shellRec.root.setAttribute("aria-disabled", "true");
+    }
+    for (var mn = 0; mn < this.menuRecords.length; mn++) {
+      var menuRec = this.menuRecords[mn];
+      menuRec.visible = this.conditionOk(menuRec.block.visible_when);
+      menuRec.enabled = this.conditionOk(menuRec.block.enabled_when) &&
+        groupEnabled(this.pageRecords, menuRec.pageRecordIndex) &&
+        groupEnabled(this.sectionRecords, menuRec.sectionRecordIndex);
+      menuRec.root.hidden = !menuRec.visible;
+      menuRec.trigger.disabled = !menuRec.enabled;
+    }
     for (var s = 0; s < this.sectionRecords.length; s++) {
       var section = this.sectionRecords[s];
       section.visible = this.conditionOk(section.block.visible_when);
@@ -15330,8 +19169,8 @@
     for (var j = 0; j < this.actions.length; j++) {
       var action = this.actions[j];
       var actionMatches = this.matchesSearch([action.block.label, action.block.id, action.block.call, action.block.help]);
-      action.control.hidden = !actionMatches || !this.conditionOk(action.block.visible_when);
-      action.control.disabled = !!action.block.disabled || !this.conditionOk(action.block.enabled_when) ||
+      action.control.hidden = !actionMatches || action.pageHidden === true || !this.conditionOk(action.block.visible_when);
+      action.control.disabled = action.pageHidden === true || this.actionDisabled(action.block) || !this.conditionOk(action.block.enabled_when) ||
         !groupEnabled(this.pageRecords, action.pageRecordIndex) ||
         !groupEnabled(this.sectionRecords, action.sectionRecordIndex) ||
         !groupEnabled(this.collectionRecords, action.collectionRecordIndex);
@@ -15681,10 +19520,31 @@
     return parts.filter(Boolean).join(" ").toLowerCase().indexOf(this.searchQuery) >= 0;
   };
 
+  /** Build/expand lazy disclosure bodies while a search is active, then
+   * restore each body's previous fold state when the query clears. */
+  Renderer.prototype.forceLazyDisclosures = function () {
+    var active = !!this.searchQuery;
+    for (var i = 0; i < this.disclosureRecords.length; i++) {
+      var rec = this.disclosureRecords[i];
+      if (!rec.lazy || !rec.buildBody) continue;
+      if (active) {
+        if (!rec.searchOpen) {
+          rec.searchWasOpen = rec.isOpen();
+          rec.searchOpen = true;
+          rec.setOpen(true, false);
+        }
+      } else if (rec.searchOpen) {
+        rec.searchOpen = false;
+        rec.setOpen(rec.searchWasOpen, false);
+      }
+    }
+  };
+
   Renderer.prototype.search = function (query) {
     query = query === undefined || query === null ? "" : String(query);
     this.searchQuery = query.trim().toLowerCase();
     if (this.searchInput && this.searchInput.value !== query) this.searchInput.value = query;
+    this.forceLazyDisclosures();
     if (this.root) this.refreshConditions();
     return this.dumpAccessibility().filter(function (row) { return row.visible; }).length;
   };
@@ -15736,6 +19596,8 @@
       fields: this.records.length,
       actions: this.actions.length,
       collections: this.collectionRecords.length,
+      layers: this.layersRecords.length,
+      rects: this.rectsRecords.length,
       custom: this.customRecords.length,
       slots: this.slotInstances.length,
       shortcuts: this.shortcuts.length,
@@ -15779,6 +19641,45 @@
         order: rec.order,
         visible: visible(rec.root, rec.pageRecordIndex, rec.sectionRecordIndex, rec.collectionRecordIndex)
       });
+    }
+    for (var mr = 0; mr < this.menuRecords.length; mr++) {
+      var mrec = this.menuRecords[mr];
+      var mblock = mrec.block;
+      var ma = isObject(mblock.a11y) ? mblock.a11y : {};
+      out.push({
+        path: mblock.bind || "menu:" + String(mblock.id || mblock.label || "menu"),
+        role: mrec.trigger.getAttribute("role") || implicitRole(mrec.trigger),
+        name: ma.name || this.toolbarText(mblock, "label") || mrec.trigger.getAttribute("aria-label") || "Menu",
+        description: ma.description || mblock.help || "",
+        live: "off",
+        order: Number(mblock.order || 0),
+        visible: mrec.visible !== false && !mrec.root.hidden
+      });
+    }
+    for (var ab = 0; ab < this.appbarRecords.length; ab++) {
+      var abrec = this.appbarRecords[ab];
+      var ablock = abrec.block;
+      var aba = isObject(ablock.a11y) ? ablock.a11y : {};
+      out.push({
+        path: "appbar:" + String(ablock.id || "appbar"),
+        role: "banner",
+        name: aba.name || "Application bar",
+        description: aba.description || "",
+        live: "off",
+        order: 0,
+        visible: !abrec.root.hidden
+      });
+      if (abrec.menubarEl) {
+        out.push({
+          path: "menubar:" + String(ablock.id || "appbar"),
+          role: "menubar",
+          name: abrec.menubarEl.getAttribute("aria-label") || "Application menus",
+          description: "",
+          live: "off",
+          order: 0,
+          visible: true
+        });
+      }
     }
     for (var j = 0; j < this.actions.length; j++) {
       var action = this.actions[j];
@@ -15908,6 +19809,10 @@
     out.push(str(block.align), str(block.bind));
     out.push(str(block.submit && block.submit.call), str(block.cancel && block.cancel.call), Number(block.columns) || 1);
     out.push(str(block.row_key), str(block.selection_bind), block.multi !== false, str(block.empty_text));
+    if (block.scene_options) out.push(JSON.stringify(block.scene_options));
+    if (block.inspector_options) out.push(JSON.stringify(block.inspector_options));
+    if (block.macros_options || block.macro_options) out.push(JSON.stringify(block.macros_options || block.macro_options));
+    if (block.kind === "macros") out.push(JSON.stringify(block.items || []));
     return out;
   }
 
@@ -16009,7 +19914,7 @@
 
   function structureKey(doc) {
     return JSON.stringify((doc.panels || []).map(function (panel) {
-      return [str(panel.id), str(panel.title), str(panel.default_page), str(panel.page_bind), !!panel.embedded, (panel.actions || []).map(actionShape),
+      return [str(panel.id), str(panel.title), str(panel.default_page), str(panel.page_bind), !!panel.embedded, !!panel.header, (panel.actions || []).map(actionShape), panel.appbar ? JSON.stringify(panel.appbar) : null,
         (panel.pages || []).map(function (page) {
           return [str(page.id), str(page.title), (page.sections || []).map(function (section) {
             return [str(section.id), str(section.title), !!section.help, (section.actions || []).map(actionShape),
@@ -16111,7 +20016,7 @@
   }
 
   global.PupitreUI = {
-    version: "1.18.38",
+    version: "1.18.39",
     create: create,
     validate: validate,
     validateStructured: validateStructured,

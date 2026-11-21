@@ -1,12 +1,12 @@
 {
   "note": "Vendored from pupitre-ui by tools/sync-pupitre-ui.mjs — never edit these files; re-sync and rebuild instead.",
   "source": "https://codeberg.org/gllm/pupitre-ui",
-  "version": "1.18.38",
-  "tag": "v1.18.38",
+  "version": "1.18.39",
+  "tag": "v1.18.39",
   "files": {
-    "pupitre-ui.js": "6eef2c345ad0618754e74ffce98eb65ef3c3afd7ba78d1884b3f839899f03204",
-    "pupitre-ui.css": "4b1673c629d10cb6d0752e8bd0e3e17a07692a4faadb13231a6b934459085105",
+    "pupitre-ui.js": "a7d513668d64f8dd6254bc002eb18e05349ecde40d89d40b3eb2894f1d78baff",
+    "pupitre-ui.css": "71a54890fe91fd30559187dba3f144948086deebad9c2b8c92397dec8e904904",
     "isf.js": "ab78877ccbe4b8e890bf7b21ac52747a6312d33af2cc9f337c07ee4c17120443"
   },
-  "commit": "5766f7e"
+  "commit": "1914a24"
 }
