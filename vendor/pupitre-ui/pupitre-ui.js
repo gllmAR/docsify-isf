@@ -298,6 +298,9 @@
       keyCaptureAction: options.keyCaptureAction || null,
       bindingAction: options.bindingAction || null,
       subscribeBindings: options.subscribeBindings || null,
+      midiAction: options.midiAction || null,
+      getMidiState: options.getMidiState || null,
+      subscribeMidi: options.subscribeMidi || null,
       workspaceAction: options.workspaceAction || null,
       mediaTimelineAction: options.mediaTimelineAction || null,
       subscribeMediaTimeline: options.subscribeMediaTimeline || null,
@@ -321,7 +324,7 @@
         (options.announce || function () {})(message.level, message.text);
         if (self.debug) self.debugRefresh();
       },
-      touchTarget: options.touchTarget || 32
+      touchTarget: options.touchTarget || ((typeof window !== "undefined" && ((window.matchMedia && window.matchMedia("(pointer: coarse)").matches) || (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0))) ? 44 : 32)
     };
     this.uid = "pui" + (++NEXT_ID);
     this.writeSeq = 0;
@@ -520,7 +523,7 @@
     if (errors.length) {
       var warning = el("div", {class: "pui-warning", role: "alert"});
       warning.setAttribute("data-pui-errors", errors.map(function (error) { return error.code; }).join(" "));
-      warning.appendChild(el("strong", {text: "PUI warning"}));
+      warning.appendChild(el("strong", {text: this.t("diag.pui_warning", "PUI warning")}));
       var list = el("ul", {class: "pui-warning-list"});
       errors.forEach(function (error) {
         var item = el("li", {"data-error-code": error.code});
@@ -689,6 +692,7 @@
         if (sections[sr].help) sectionRecord.helpEl.textContent = String(sections[sr].help);
         sectionRecord.helpEl.hidden = !sections[sr].help;
       }
+      this.applySectionLayout(sectionRecord, sections[sr]);
     }
     var customBlocks = [];
     sections.forEach(function (section) {
@@ -759,7 +763,13 @@
     if (translated === undefined || translated === null || translated === fallback || translated === key) {
       translated = global.PupitreI18n ? global.PupitreI18n.translate(this.lang, key, params, fallback) : fallback;
     }
-    return translated === undefined || translated === null ? String(fallback !== undefined ? fallback : key) : String(translated);
+    var textOut = translated === undefined || translated === null ? String(fallback !== undefined ? fallback : key) : String(translated);
+    if (params && typeof params === "object") {
+      Object.keys(params).forEach(function (name) {
+        textOut = textOut.split("{" + name + "}").join(String(params[name]));
+      });
+    }
+    return textOut;
   };
 
   Renderer.prototype.applyDocumentRoot = function (doc) {
@@ -1604,6 +1614,31 @@
     return this.workbenchSetCollapsed(rec, region, collapsed, true);
   };
 
+  Renderer.prototype.applyBlockSpan = function (blockEl, block, columns) {
+    if (!blockEl || !blockEl.style || !blockEl.removeAttribute) return;
+    var span = Number(block && block.span);
+    var usable = isFinite(span) ? Math.max(1, Math.min(Math.floor(span), columns || 1)) : 1;
+    if (usable < 2) {
+      blockEl.removeAttribute("data-pui-span");
+      if (blockEl.style.removeProperty) blockEl.style.removeProperty("--pui-span");
+      return;
+    }
+    blockEl.setAttribute("data-pui-span", String(usable));
+    blockEl.style.setProperty("--pui-span", String(usable));
+  };
+
+  Renderer.prototype.applySectionLayout = function (rec, section) {
+    if (!rec) return;
+    var columns = Number(section && section.layout && section.layout.columns) || 1;
+    columns = Math.max(1, Math.min(4, Math.floor(columns)));
+    rec.columns = columns;
+    if (rec.bodyEl && rec.bodyEl.style) rec.bodyEl.style.setProperty("--pui-columns", String(columns));
+    var blocks = (section && section.blocks) || [];
+    (rec.blockEls || []).forEach(function (blockEl, index) {
+      this.applyBlockSpan(blockEl, blocks[index], columns);
+    }, this);
+  };
+
   Renderer.prototype.buildSection = function (section, pageIndex, sectionIndex, options) {
     this._sectionRecordIndex = this.sectionRecords.length;
     var embedded = !!this._pageEmbedded;
@@ -1656,8 +1691,10 @@
       (sectionHead || sectionBody || sectionEl).appendChild(sectionHelp);
     }
     var body = el("div", {class: "pui-fields"});
-    var columns = section.layout && section.layout.columns || 1;
+    var columns = Number(section.layout && section.layout.columns) || 1;
+    columns = Math.max(1, Math.min(4, Math.floor(columns)));
     body.style.setProperty("--pui-columns", String(columns));
+    var blockEls = [];
     for (var i = 0; i < (section.blocks || []).length; i++) {
       var block = section.blocks[i];
       var blockEl = this.buildBlock(block, {section: section});
@@ -1671,6 +1708,8 @@
         });
         if (blockEl.setAttribute) blockEl.setAttribute("data-pui-conditional", "1");
       }
+      this.applyBlockSpan(blockEl, block, columns);
+      blockEls.push(blockEl);
       body.appendChild(blockEl);
     }
     (sectionBody || sectionEl).appendChild(body);
@@ -1681,12 +1720,12 @@
     if (isArray(section.actions) && section.actions.length) hasInteractive = true;
     if (isArray(section.presets) && section.presets.length) hasInteractive = true;
     if (!hasInteractive) sectionEl.classList.add("is-static");
-    this.sectionRecords.push({element: sectionEl, block: section, helpEl: sectionHelp, pageRecordIndex: this._pageRecordIndex, visible: true, enabled: true});
+    this.sectionRecords.push({element: sectionEl, block: section, helpEl: sectionHelp, bodyEl: body, blockEls: blockEls, columns: columns, pageRecordIndex: this._pageRecordIndex, visible: true, enabled: true});
     return sectionEl;
   };
 
   Renderer.prototype.buildBlock = function (block, context) {
-    if (!isObject(block)) return el("p", {class: "pui-missing", text: "(invalid PUI block)"});
+    if (!isObject(block)) return el("p", {class: "pui-missing", text: this.t("diag.invalid_block", "(invalid PUI block)")});
     var kind = String(block.kind || "field");
     var factory = this.blockFactories[kind];
     if (typeof factory === "function") {
@@ -1742,7 +1781,7 @@
     if (kind === "drawer") return this.buildDrawer(block);
     if (kind === "macros") return this.buildMacros(block);
     if (kind === "slider") return this.buildSlider(block);
-    return el("p", {class: "pui-missing", text: "(unknown PUI block '" + kind + "')"});
+    return el("p", {class: "pui-missing", text: this.t("diag.unknown_block", "(unknown PUI block '{kind}')", {kind: kind})});
   };
 
   Renderer.prototype.graphValueAt = function (block, path) {
@@ -2130,7 +2169,7 @@
   Renderer.prototype.graphValueTextureEl = function (node, texture) {
     var box = el("div", {class: "pui-graph-value-texture", "data-value-texture": String(node.id || ""), "data-encoding": texture.encoding, role: "group", "aria-label": "Value texture for " + String(node.label || node.id || "node")});
     var head = el("div", {class: "pui-graph-vt-head"});
-    head.appendChild(el("span", {text: "Value texture"}));
+    head.appendChild(el("span", {text: this.t("chrome.value_texture", "Value texture")}));
     head.appendChild(el("span", {class: "pui-graph-vt-encoding", text: texture.encoding.toUpperCase()}));
     box.appendChild(head);
     var cells = el("div", {class: "pui-graph-vt-cells"});
@@ -2421,8 +2460,8 @@
     var nav = isArray(navStack) && navStack.length ? navStack : [{path: rootPath, label: label}];
     var graphPath = String(nav[nav.length - 1] && nav[nav.length - 1].path || rootPath);
     var graph = graphPath === rootPath ? rootGraph : this.adapter.getValue(graphPath);
-    if (!Graph) return el("p", {class: "pui-missing", text: "(graph model PupitreGraph is not loaded)"});
-    if (!isObject(graph)) return el("p", {class: "pui-missing", text: "(graph value is missing at " + graphPath + ")"});
+    if (!Graph) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreGraph"})});
+    if (!isObject(graph)) return el("p", {class: "pui-missing", text: this.t("diag.graph_value_missing", "(graph value is missing at {path})", {path: graphPath})});
     var issues = Graph.validateGraph(graph, types);
     var typeMap = {};
     types.forEach(function (type) { if (isObject(type) && type.id !== undefined) typeMap[String(type.id)] = type; });
@@ -2448,45 +2487,45 @@
     if (isObject(graph.interface)) {
       var inLabels = isArray(graph.interface.inputs) ? graph.interface.inputs.map(function (port) { return String(port.label || port.id || ""); }).filter(Boolean) : [];
       var outLabels = isArray(graph.interface.outputs) ? graph.interface.outputs.map(function (port) { return String(port.label || port.id || ""); }).filter(Boolean) : [];
-      head.appendChild(el("span", {class: "pui-graph-interface", text: "Boundary: " + (inLabels.length ? "in " + inLabels.join(", ") : "no inputs") + " · " + (outLabels.length ? "out " + outLabels.join(", ") : "no outputs")}));
+      head.appendChild(el("span", {class: "pui-graph-interface", text: this.t("chrome.boundary", "Boundary: {text}", {text: (inLabels.length ? "in " + inLabels.join(", ") : "no inputs") + " · " + (outLabels.length ? "out " + outLabels.join(", ") : "no outputs")})}));
     }
     var actionBar = el("div", {class: "pui-graph-actions", role: "group", "aria-label": "Graph actions"});
     if (!block.readonly) {
-      var addButton = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: "Add node"});
+      var addButton = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: this.t("chrome.add_node", "Add node")});
       addButton.addEventListener("click", function () { self.openGraphAdd(rec); });
       actionBar.appendChild(addButton);
-      var addFrame = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: "Add frame"});
+      var addFrame = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: this.t("chrome.add_frame", "Add frame")});
       addFrame.addEventListener("click", function () { self.graphAddFrame(rec); });
       actionBar.appendChild(addFrame);
-      var groupButton = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: "Group selection"});
+      var groupButton = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: this.t("chrome.group_selection", "Group selection")});
       groupButton.addEventListener("click", function () { self.graphGroupSelection(rec); });
       actionBar.appendChild(groupButton);
-      var bookmarkButton = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: "Bookmark view"});
+      var bookmarkButton = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: this.t("chrome.bookmark_view", "Bookmark view")});
       bookmarkButton.addEventListener("click", function () { self.graphSaveBookmark(rec); });
       actionBar.appendChild(bookmarkButton);
-      var duplicateButton = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: "Duplicate"});
+      var duplicateButton = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: this.t("chrome.duplicate", "Duplicate")});
       duplicateButton.addEventListener("click", function () { self.graphDuplicate(rec); });
       actionBar.appendChild(duplicateButton);
       if (nav.length > 1 && typeof this.adapter.graphOnParentAction === "function") {
-        var setRoi = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: "Set parent ROI"});
+        var setRoi = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: this.t("chrome.set_parent_roi", "Set parent ROI")});
         setRoi.addEventListener("click", function () { self.graphSetParentRoi(rec); });
         actionBar.appendChild(setRoi);
-        var clearRoi = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: "Clear ROI"});
+        var clearRoi = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: this.t("chrome.clear_roi", "Clear ROI")});
         clearRoi.addEventListener("click", function () { self.graphClearParentRoi(rec); });
         actionBar.appendChild(clearRoi);
-        var expose = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: "Expose selected"});
+        var expose = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: this.t("chrome.expose_selected", "Expose selected")});
         expose.addEventListener("click", function () { self.graphExposeSelected(rec); });
         actionBar.appendChild(expose);
       }
     }
     if (nav.length > 1) {
-      var upButton = el("button", {type: "button", class: "pui-button pui-graph-add-button pui-graph-up", text: "← Up"});
+      var upButton = el("button", {type: "button", class: "pui-button pui-graph-add-button pui-graph-up", text: this.t("chrome.up", "← Up")});
       upButton.title = "Back to the parent graph (Escape)";
       upButton.setAttribute("aria-label", "Back to the parent graph");
       upButton.addEventListener("click", function () { self.graphNavigate(rec, nav.length - 2); });
       actionBar.appendChild(upButton);
     }
-    var fitButton = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: "Fit"});
+    var fitButton = el("button", {type: "button", class: "pui-button pui-graph-add-button", text: this.t("chrome.fit", "Fit")});
     fitButton.addEventListener("click", function () { self.graphFit(rec); });
     actionBar.appendChild(fitButton);
     head.appendChild(actionBar);
@@ -2777,7 +2816,7 @@
     bodyEl.appendChild(inspector);
     var sheetBackdrop = el("div", {class: "pui-graph-sheet-backdrop", hidden: true});
     bodyEl.appendChild(sheetBackdrop);
-    var sheetToggle = el("button", {type: "button", class: "pui-graph-sheet-toggle", text: "Inspector", "aria-label": "Open graph inspector", "aria-expanded": "false", "aria-controls": inspectorId});
+    var sheetToggle = el("button", {type: "button", class: "pui-graph-sheet-toggle", text: this.t("chrome.inspector", "Inspector"), "aria-label": "Open graph inspector", "aria-expanded": "false", "aria-controls": inspectorId});
     sheetToggle.addEventListener("click", function () { self.graphSetInspectorSheet(rec, !rec.inspectorSheet); });
     viewport.appendChild(sheetToggle);
     sheetBackdrop.addEventListener("click", function () { self.graphSetInspectorSheet(rec, false); });
@@ -3157,7 +3196,7 @@
     });
     // Accessible graph outline is a first-class view, not a hidden fallback.
     var outline = el("details", {class: "pui-graph-outline"});
-    outline.appendChild(el("summary", {text: "Graph outline"}));
+    outline.appendChild(el("summary", {text: this.t("chrome.graph_outline", "Graph outline")}));
     var list = el("ul");
     nodes.forEach(function (node) {
       if (!isObject(node)) return;
@@ -3174,7 +3213,7 @@
       if (outlinePortal) {
         item.appendChild(el("span", {class: "pui-graph-outline-portal", text: " · " + outlinePortal.direction + " " + (outlinePortal.name || "(unnamed)")}));
         if (outlinePortal.name) {
-          var peerButton = el("button", {type: "button", class: "pui-graph-outline-peer", text: "↔ peer", "aria-label": "Jump to the peer of portal " + outlinePortal.name});
+          var peerButton = el("button", {type: "button", class: "pui-graph-outline-peer", text: self.t("chrome.peer", "↔ peer"), "aria-label": "Jump to the peer of portal " + outlinePortal.name});
           peerButton.addEventListener("click", function () { self.graphJumpPortal(rec, node.id); });
           item.appendChild(peerButton);
         }
@@ -3186,13 +3225,13 @@
     });
     (graph.reroutes || []).forEach(function (point) {
       if (!isObject(point)) return;
-      list.appendChild(el("li", {class: "pui-graph-outline-reroute", text: "Reroute" + (point.label ? " · " + String(point.label) : "") + " · " + String(point.x || 0) + "," + String(point.y || 0)}));
+      list.appendChild(el("li", {class: "pui-graph-outline-reroute", text: self.t("chrome.reroute", "Reroute") + (point.label ? " · " + String(point.label) : "") + " · " + String(point.x || 0) + "," + String(point.y || 0)}));
     });
     cables.forEach(function (cable) {
       if (!isObject(cable)) return;
       list.appendChild(el("li", {class: "pui-graph-outline-cable", text: String(cable.from) + " → " + String(cable.to) + (cable.label ? " · " + String(cable.label) : "") + (isArray(cable.via) && cable.via.length ? " · via " + cable.via.join(" → ") : "")}));
     });
-    if (!nodes.length) list.appendChild(el("li", {text: "No nodes."}));
+    if (!nodes.length) list.appendChild(el("li", {text: this.t("chrome.no_nodes", "No nodes.")}));
     outline.appendChild(list);
     root.appendChild(outline);
     this.graphRenderBookmarks(rec);
@@ -3644,11 +3683,11 @@
     var nested = this.adapter.getValue(node.subgraph);
     var preview = el("div", {class: "pui-graph-gop", "data-graph-on-parent": String(node.subgraph || ""), role: "group", "aria-label": "Graph on parent · " + String(node.label || node.id || "subgraph")});
     var head = el("div", {class: "pui-graph-gop-head"});
-    head.appendChild(el("span", {class: "pui-graph-gop-title", text: "Graph on parent"}));
+    head.appendChild(el("span", {class: "pui-graph-gop-title", text: this.t("chrome.graph_on_parent", "Graph on parent")}));
     var gopCount = String((nested && nested.nodes || []).length || 0) + " nodes";
     if (settings.rect) gopCount += " · ROI " + Math.round(settings.rect.w) + "×" + Math.round(settings.rect.h);
     head.appendChild(el("span", {class: "pui-graph-gop-count", text: gopCount}));
-    var enter = el("button", {type: "button", class: "pui-graph-gop-enter", text: "Enter"});
+    var enter = el("button", {type: "button", class: "pui-graph-gop-enter", text: this.t("chrome.enter", "Enter")});
     enter.setAttribute("aria-label", "Enter subgraph " + String(node.label || node.id || ""));
     enter.addEventListener("pointerdown", function (event) { if (event.stopPropagation) event.stopPropagation(); });
     enter.addEventListener("click", function (event) {
@@ -3676,7 +3715,7 @@
     if (collapsed) preview.classList.add("is-collapsed");
     preview.appendChild(head);
     if (!isObject(nested)) {
-      preview.appendChild(el("p", {class: "pui-graph-gop-missing", text: "(subgraph missing)"}));
+      preview.appendChild(el("p", {class: "pui-graph-gop-missing", text: this.t("diag.subgraph_missing", "(subgraph missing)")}));
       return preview;
     }
     var bounds = settings.rect || Graph.graphBounds(nested, rec.types);
@@ -3727,7 +3766,7 @@
     });
     if (settings.exposed.length) {
       var strip = el("div", {class: "pui-graph-gop-exposed", "aria-label": "Exposed parameters"});
-      strip.appendChild(el("span", {class: "pui-graph-gop-exposed-title", text: "Exposed"}));
+      strip.appendChild(el("span", {class: "pui-graph-gop-exposed-title", text: this.t("chrome.exposed", "Exposed")}));
       settings.exposed.forEach(function (entry) {
         var inner = nestedNodes.find(function (item) { return String(item.id) === entry.node; });
         var type = inner && rec.typeMap[String(inner.type)];
@@ -3932,7 +3971,7 @@
     rec.presetsBar.textContent = "";
     var presets = isArray(rec.graph.presets) ? rec.graph.presets : [];
     var open = rec.presetsBar.classList.contains("is-open");
-    var toggle = el("button", {type: "button", class: "pui-graph-presets-toggle", text: "Presets" + (presets.length ? " (" + presets.length + ")" : ""), "aria-expanded": open ? "true" : "false"});
+    var toggle = el("button", {type: "button", class: "pui-graph-presets-toggle", text: this.t("chrome.presets", "Presets") + (presets.length ? " (" + presets.length + ")" : ""), "aria-expanded": open ? "true" : "false"});
     toggle.addEventListener("click", function () {
       open = !rec.presetsBar.classList.contains("is-open");
       rec.presetsBar.classList.toggle("is-open", open);
@@ -3942,10 +3981,10 @@
     var body = el("div", {class: "pui-graph-presets-body"});
     rec.presetsBar.appendChild(body);
     if (!rec.block.readonly) {
-      var name = el("input", {type: "text", class: "pui-graph-preset-name", placeholder: "Preset name", "aria-label": "Preset name"});
+      var name = el("input", {type: "text", class: "pui-graph-preset-name", placeholder: this.t("chrome.preset_name", "Preset name"), "aria-label": this.t("chrome.preset_name", "Preset name")});
       rec.presetName = name;
       body.appendChild(name);
-      var save = el("button", {type: "button", class: "pui-button", text: "Save preset"});
+      var save = el("button", {type: "button", class: "pui-button", text: this.t("chrome.save_preset", "Save preset")});
       save.addEventListener("click", function () { self.graphSavePreset(rec); });
       body.appendChild(save);
     }
@@ -3969,7 +4008,7 @@
       var morph = el("span", {class: "pui-graph-morph"});
       var from = el("select", {"aria-label": "Morph from preset"});
       var to = el("select", {"aria-label": "Morph to preset"});
-      from.appendChild(el("option", {value: "$current", text: "Current state"}));
+      from.appendChild(el("option", {value: "$current", text: this.t("chrome.current_state", "Current state")}));
       presets.forEach(function (preset) {
         from.appendChild(el("option", {value: String(preset.id), text: String(preset.label || preset.id)}));
         to.appendChild(el("option", {value: String(preset.id), text: String(preset.label || preset.id)}));
@@ -3985,7 +4024,7 @@
       if (!rec.morphEasing) rec.morphEasing = String(rec.graphOptions.morph_easing || "smoothstep");
       from.addEventListener("change", function () { rec.morphA = from.value; });
       to.addEventListener("change", function () { rec.morphB = to.value; });
-      morph.appendChild(el("span", {class: "pui-graph-morph-label", text: "Morph"}));
+      morph.appendChild(el("span", {class: "pui-graph-morph-label", text: this.t("chrome.morph", "Morph")}));
       morph.appendChild(from);
       morph.appendChild(el("span", {class: "pui-graph-morph-arrow", text: "→", "aria-hidden": "true"}));
       morph.appendChild(to);
@@ -4007,7 +4046,7 @@
       easing.addEventListener("change", function () { rec.morphEasing = easing.value; });
       morph.appendChild(easing);
       var morphState = isObject(rec.graph.morph) ? rec.graph.morph : null;
-      var morphButton = el("button", {type: "button", class: "pui-button", text: "Morph"});
+      var morphButton = el("button", {type: "button", class: "pui-button", text: this.t("chrome.morph", "Morph")});
       if (morphState && String(morphState.status || "") === "morphing") {
         morphButton.disabled = true;
         morphButton.title = "A morph is already running";
@@ -4397,12 +4436,12 @@
     var self = this;
     var bar = el("div", {class: "pui-graph-pin-bar" + (pinned ? " is-pinned" : "")});
     if (pinned) {
-      bar.appendChild(el("span", {class: "pui-graph-pin-label", text: "Pinned · " + this.graphPinTargetLabel(pinned)}));
-      var unpin = el("button", {type: "button", class: "pui-graph-pin-button", text: "Unpin", "aria-label": "Unpin inspector from " + this.graphPinTargetLabel(pinned)});
+      bar.appendChild(el("span", {class: "pui-graph-pin-label", text: this.t("chrome.pinned", "Pinned · {name}", {name: this.graphPinTargetLabel(pinned)})}));
+      var unpin = el("button", {type: "button", class: "pui-graph-pin-button", text: this.t("chrome.unpin", "Unpin"), "aria-label": "Unpin inspector from " + this.graphPinTargetLabel(pinned)});
       unpin.addEventListener("click", function () { self.graphSetPinned(rec, null); });
       bar.appendChild(unpin);
     } else if (selectionTarget) {
-      var pin = el("button", {type: "button", class: "pui-graph-pin-button", text: "Pin inspector", "aria-label": "Pin inspector to " + this.graphPinTargetLabel(selectionTarget)});
+      var pin = el("button", {type: "button", class: "pui-graph-pin-button", text: this.t("chrome.pin_inspector", "Pin inspector"), "aria-label": "Pin inspector to " + this.graphPinTargetLabel(selectionTarget)});
       pin.addEventListener("click", function () { self.graphSetPinned(rec, selectionTarget); });
       bar.appendChild(pin);
     }
@@ -4422,7 +4461,7 @@
     rec.inspector.textContent = "";
     if (rec.inspectorSheet) {
       var self = this;
-      var sheetClose = el("button", {type: "button", class: "pui-graph-sheet-close", text: "Close inspector", "aria-label": "Close graph inspector"});
+      var sheetClose = el("button", {type: "button", class: "pui-graph-sheet-close", text: this.t("chrome.close_inspector", "Close inspector"), "aria-label": "Close graph inspector"});
       sheetClose.addEventListener("click", function () { self.graphSetInspectorSheet(rec, false); });
       rec.inspector.appendChild(sheetClose);
     }
@@ -4451,7 +4490,7 @@
         }
       } catch (error) {
         this.adapter.announce("error", "Graph inspector failed: " + String(error && error.message || error));
-        rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-empty", text: "Graph inspector unavailable."}));
+        rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-empty", text: this.t("chrome.graph_inspector_unavailable", "Graph inspector unavailable.")}));
         return;
       }
     }
@@ -4460,14 +4499,14 @@
       rec.inspector.appendChild(el("h5", {text: String(frame.title || "Frame")}));
       rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-type", text: isArray(frame.members) ? "Group · " + frame.members.length + " members" : "Frame"}));
       var frameTitleRow = el("div", {class: "pui-graph-param"});
-      frameTitleRow.appendChild(el("label", {text: "Title"}));
+      frameTitleRow.appendChild(el("label", {text: this.t("chrome.title", "Title")}));
       var frameTitle = el("input", {type: "text", "aria-label": "Frame title"});
       frameTitle.value = String(frame.title || "");
       frameTitle.addEventListener("change", function () { self.graphSetFrameField(rec, "title", frameTitle.value); });
       frameTitleRow.appendChild(frameTitle);
       rec.inspector.appendChild(frameTitleRow);
       var sizeRow = el("div", {class: "pui-graph-param pui-graph-frame-size"});
-      sizeRow.appendChild(el("label", {text: "Size"}));
+      sizeRow.appendChild(el("label", {text: this.t("chrome.size", "Size")}));
       var frameW = el("input", {type: "number", step: "1", min: "80", "aria-label": "Frame width"});
       frameW.value = String(frame.w || 0);
       frameW.addEventListener("change", function () { self.graphSetFrameField(rec, "w", Math.max(80, Number(frameW.value))); });
@@ -4479,13 +4518,13 @@
       rec.inspector.appendChild(sizeRow);
       var frameActions = el("div", {class: "pui-graph-inspector-actions"});
       if (isArray(frame.members)) {
-        var selectMembers = el("button", {type: "button", class: "pui-button", text: "Select members"});
+        var selectMembers = el("button", {type: "button", class: "pui-button", text: this.t("chrome.select_members", "Select members")});
         selectMembers.addEventListener("click", function () { self.graphSelectFrameMembers(rec, frame); });
         frameActions.appendChild(selectMembers);
       }
-      var fit = el("button", {type: "button", class: "pui-button", text: "Fit to contents"});
+      var fit = el("button", {type: "button", class: "pui-button", text: this.t("chrome.fit_to_contents", "Fit to contents")});
       fit.addEventListener("click", function () { self.graphFitFrame(rec, frame); });
-      var remove = el("button", {type: "button", class: "pui-button pui-danger", text: "Delete frame"});
+      var remove = el("button", {type: "button", class: "pui-button pui-danger", text: this.t("chrome.delete_frame", "Delete frame")});
       remove.addEventListener("click", function () { self.graphSelectFrame(rec, frame); self.graphDelete(rec); });
       frameActions.appendChild(fit);
       frameActions.appendChild(remove);
@@ -4511,9 +4550,9 @@
       rec.inspector.appendChild(el("h5", {text: selectedCable ? cableHeading : "Inspector"}));
       rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-empty", text: selectedCable ? (selectedCable.from + " → " + selectedCable.to) : "Select a node or cable."}));
       if (selectedTargetInfo && selectedTargetInfo.kind === "param") {
-        rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-type", text: "Modulates " + selectedTargetInfo.param + " · " + selectedTargetInfo.mode + (selectedTargetInfo.amount !== undefined ? " · amount " + selectedTargetInfo.amount : "")}));
+        rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-type", text: this.t("chrome.modulates", "Modulates ") + selectedTargetInfo.param + " · " + selectedTargetInfo.mode + (selectedTargetInfo.amount !== undefined ? " · amount " + selectedTargetInfo.amount : "")}));
       } else if (selectedTargetInfo && selectedTargetInfo.kind === "tex_param") {
-        rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-type", text: "Modulates " + selectedTargetInfo.params.join(", ") + " · " + selectedTargetInfo.mode + " · shader-side"}));
+        rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-type", text: this.t("chrome.modulates", "Modulates ") + selectedTargetInfo.params.join(", ") + " · " + selectedTargetInfo.mode + " · shader-side"}));
       }
       return;
     }
@@ -4522,21 +4561,21 @@
     rec.inspector.appendChild(el("h5", {text: headingText + (pinned ? " · pinned" : "")}));
     if (firstType) rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-type", text: String(firstType.label || firstType.id)}));
     var labelRow = el("div", {class: "pui-graph-param"});
-    labelRow.appendChild(el("label", {text: "Label", for: rec.id ? "" : ""}));
+    labelRow.appendChild(el("label", {text: this.t("chrome.label", "Label"), for: rec.id ? "" : ""}));
     var labelInput = el("input", {type: "text", "aria-label": "Node label"});
     labelInput.value = selected.length === 1 ? String(selected[0].label || "") : "";
     labelInput.addEventListener("change", function () { self.graphSetNodeField(rec, "label", labelInput.value); });
     labelRow.appendChild(labelInput);
     rec.inspector.appendChild(labelRow);
     var enabledRow = el("div", {class: "pui-graph-param"});
-    enabledRow.appendChild(el("label", {text: "Enabled"}));
+    enabledRow.appendChild(el("label", {text: this.t("chrome.enabled", "Enabled")}));
     var enabled = el("input", {type: "checkbox", "aria-label": "Node enabled"});
     enabled.checked = selected.every(function (node) { return node.enabled !== false; });
     enabled.addEventListener("change", function () { self.graphSetNodeField(rec, "enabled", enabled.checked); });
     enabledRow.appendChild(enabled);
     rec.inspector.appendChild(enabledRow);
     var scaleRow = el("div", {class: "pui-graph-param"});
-    scaleRow.appendChild(el("label", {text: "Scale"}));
+    scaleRow.appendChild(el("label", {text: this.t("chrome.scale", "Scale")}));
     var scale = el("input", {type: "number", step: "0.01", min: "0", "aria-label": "Node scale"});
     var scales = selected.map(function (node) { return node.scale === undefined ? 1 : Number(node.scale); });
     var mixedScale = scales.some(function (value) { return value !== scales[0]; });
@@ -4559,10 +4598,27 @@
       var values = selected.map(function (node) { return isObject(node.params) ? node.params[paramId] : undefined; });
       var mixed = values.some(function (value) { return !equal(value, values[0]); });
       var row = el("div", {class: "pui-graph-param" + (!mixed && param.default !== undefined && !equal(values[0], param.default) ? " is-modified" : "")});
-      var controlId = "pui-graph-param-" + String(paramId) + "-" + Math.random().toString(36).slice(2, 7);
-      row.appendChild(el("label", {text: String(param.label || paramId), for: controlId}));
+      var controlId = self.id("graph-param-control");
+      var labelId = self.id("graph-param-label");
+      row.appendChild(el("label", {id: labelId, text: String(param.label || paramId)}));
       var control = self.graphInspectorControl(rec, param, values[0], mixed);
-      if (control && control.setAttribute) control.setAttribute("id", controlId);
+      if (control && control.setAttribute) {
+        control.setAttribute("id", controlId);
+        var labelText = String(param.label || paramId);
+        var nameControl = function (node) {
+          if (!node || !node.setAttribute) return;
+          var tag = String(node.tagName || "").toLowerCase();
+          var role = String(node.getAttribute("role") || "");
+          var type = String(node.getAttribute("type") || "");
+          var suffix = role === "slider" ? " slider" : (tag === "input" && type === "number" ? " numeric value" : tag === "select" ? " option" : "");
+          node.setAttribute("aria-label", labelText + suffix);
+        };
+        if (control.matches && control.matches('input, select, button, [role="slider"]')) nameControl(control);
+        if (control.querySelectorAll) {
+          var nested = control.querySelectorAll('input, select, button, [role="slider"]');
+          for (var ni = 0; ni < nested.length; ni++) nameControl(nested[ni]);
+        }
+      }
       row.appendChild(control);
       if (param.default !== undefined) {
         var reset = el("button", {type: "button", class: "pui-reset", text: "↺", "aria-label": "Reset " + String(param.label || paramId)});
@@ -4573,7 +4629,7 @@
     });
     if (selected.length === 1 && firstType && isObject(firstType.dynamic)) {
       var arityRow = el("div", {class: "pui-graph-param"});
-      arityRow.appendChild(el("label", {text: "Inputs"}));
+      arityRow.appendChild(el("label", {text: this.t("chrome.inputs", "Inputs")}));
       var minus = el("button", {type: "button", class: "pui-button", text: "−", "aria-label": "Remove input"});
       var plus = el("button", {type: "button", class: "pui-button", text: "+", "aria-label": "Add input"});
       var currentArity = selected[0].arity === undefined ? (firstType.inputs || []).length : Number(selected[0].arity);
@@ -4586,7 +4642,7 @@
     }
     if (selected.length === 1 && firstType) {
       var visibility = el("details", {class: "pui-graph-visibility"});
-      visibility.appendChild(el("summary", {text: "Show / hide"}));
+      visibility.appendChild(el("summary", {text: this.t("chrome.show_hide", "Show / hide")}));
       var visibilityList = el("div", {class: "pui-graph-visibility-list"});
       var node = selected[0];
       (firstType.inputs || []).forEach(function (port) {
@@ -4595,7 +4651,7 @@
         check.checked = !(isArray(node.hidden_inputs) && node.hidden_inputs.indexOf(String(port.id)) >= 0);
         check.addEventListener("change", function () { self.graphSetNodeVisibility(rec, node, "inputs", port.id, check.checked); });
         label.appendChild(check);
-        label.appendChild(el("span", {text: "Inlet · " + String(port.label || port.id)}));
+        label.appendChild(el("span", {text: self.t("chrome.inlet", "Inlet · {name}", {name: String(port.label || port.id)})}));
         visibilityList.appendChild(label);
       });
       (firstType.params || []).forEach(function (param) {
@@ -4604,7 +4660,7 @@
         check.checked = !(isArray(node.hidden_params) && node.hidden_params.indexOf(String(param.id)) >= 0);
         check.addEventListener("change", function () { self.graphSetNodeVisibility(rec, node, "params", param.id, check.checked); });
         label.appendChild(check);
-        label.appendChild(el("span", {text: "Param · " + String(param.label || param.id)}));
+        label.appendChild(el("span", {text: self.t("chrome.param", "Param · {name}", {name: String(param.label || param.id)})}));
         visibilityList.appendChild(label);
       });
       visibility.appendChild(visibilityList);
@@ -4621,7 +4677,7 @@
         });
       });
       if (contributions.length) {
-        rec.inspector.appendChild(el("h6", {text: "Parameter edges · " + contributions.length}));
+        rec.inspector.appendChild(el("h6", {text: this.t("chrome.parameter_edges", "Parameter edges · {count}", {count: contributions.length})}));
         var contributionList = el("div", {class: "pui-graph-contributions"});
         contributions.forEach(function (entry) {
           var source = (rec.graph.nodes || []).find(function (node) { return String(node.id) === entry.edge.fromNode; });
@@ -4641,8 +4697,8 @@
       }
     }
     var issues = rec.issues || (global.PupitreGraph ? global.PupitreGraph.validateGraph(rec.graph, rec.types) : []);
-    rec.inspector.appendChild(el("h6", {text: "Issues"}));
-    if (!issues.length) rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-empty", text: "No issues."}));
+    rec.inspector.appendChild(el("h6", {text: this.t("chrome.issues", "Issues")}));
+    if (!issues.length) rec.inspector.appendChild(el("p", {class: "pui-graph-inspector-empty", text: this.t("chrome.no_issues", "No issues.")}));
     else issues.slice(0, 8).forEach(function (issue) {
       rec.inspector.appendChild(el("p", {class: "pui-graph-issue is-" + issue.level, text: String(issue.code || "") + ": " + String(issue.message || "")}));
     });
@@ -5263,7 +5319,7 @@
 
     var head = el("div", {class: "pui-graph-color-popover-head"});
     head.appendChild(el("strong", {text: String(param.label || param.id)}));
-    head.appendChild(el("span", {class: "pui-graph-color-popover-hint", text: "RGBA"}));
+    head.appendChild(el("span", {class: "pui-graph-color-popover-hint", text: this.t("chrome.rgba", "RGBA")}));
     var close = el("button", {type: "button", class: "pui-graph-color-popover-close", text: "×", "aria-label": "Close colour picker"});
     close.addEventListener("click", function () { self.graphCloseColorPicker(rec, false); });
     head.appendChild(close);
@@ -5540,7 +5596,7 @@
     var dialog = el("dialog", {class: "pui-dialog pui-graph-add", "aria-label": "Add node"});
     this.styleDialog(dialog);
     var form = el("form", {method: "dialog"});
-    var input = el("input", {type: "search", "aria-label": "Search node types", placeholder: "Search node types…"});
+    var input = el("input", {type: "search", "aria-label": "Search node types", placeholder: this.t("chrome.search_node_types", "Search node types…")});
     var list = el("div", {class: "pui-graph-add-list", role: "listbox", "aria-label": "Node types"});
     form.appendChild(input);
     form.appendChild(list);
@@ -5583,7 +5639,7 @@
         row.appendChild(star);
         list.appendChild(row);
       });
-      if (!list.childNodes.length) list.appendChild(el("p", {class: "pui-graph-add-empty", text: "No matching node types."}));
+      if (!list.childNodes.length) list.appendChild(el("p", {class: "pui-graph-add-empty", text: self.t("chrome.no_matching_node_types", "No matching node types.")}));
     }
     input.addEventListener("input", function () { paint(input.value); });
     input.addEventListener("keydown", function (event) {
@@ -6264,8 +6320,8 @@
     var Curve = global.PupitreCurve;
     var path = String(block.bind || "");
     var value = path ? this.adapter.getValue(path) : null;
-    if (!Curve) return el("p", {class: "pui-missing", text: "(curve model PupitreCurve is not loaded)"});
-    if (!isObject(value)) return el("p", {class: "pui-missing", text: "(curve value is missing)"});
+    if (!Curve) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreCurve"})});
+    if (!isObject(value)) return el("p", {class: "pui-missing", text: this.t("diag.value_missing", "({kind} value is missing)", {kind: "curve"})});
     if (isArray(value.series)) return this.buildSeriesCurve(block, value);
     var root = el("section", {class: "pui-curve", "data-pui-curve": path});
     var head = el("div", {class: "pui-curve-head"});
@@ -6278,7 +6334,7 @@
     head.appendChild(shape);
     var reset = null;
     if (block.default && isObject(block.default)) {
-      reset = el("button", {type: "button", class: "pui-button", text: "Reset"});
+      reset = el("button", {type: "button", class: "pui-button", text: this.t("chrome.reset", "Reset")});
       head.appendChild(reset);
     }
     root.appendChild(head);
@@ -6396,7 +6452,7 @@
       head.appendChild(seriesSelect);
     }
     if (!block.readonly) {
-      var addPoint = el("button", {type: "button", class: "pui-button", text: "Add point"});
+      var addPoint = el("button", {type: "button", class: "pui-button", text: this.t("chrome.add_point", "Add point")});
       addPoint.addEventListener("click", function () {
         var entry = series[activeSeries];
         if (!entry) return;
@@ -7030,7 +7086,7 @@
       var add = el("span", {class: "pui-logic-add"});
       var select = el("select", {class: "pui-logic-add-type", "aria-label": "Block type"});
       blockTypes.forEach(function (type) { select.appendChild(el("option", {value: type, text: type})); });
-      var button = el("button", {type: "button", class: "pui-logic-add-button", text: "+ Add"});
+      var button = el("button", {type: "button", class: "pui-logic-add-button", text: self.t("chrome.add", "+ Add")});
       button.addEventListener("click", function () {
         var next = clone(ast);
         var added = newBlock(select.value);
@@ -7062,7 +7118,7 @@
         var next = clone(ast); var current = findBlock(next.body, selectedId); if (!current || current.index >= current.list.length - 1) return;
         current.list.splice(current.index + 1, 0, current.list.splice(current.index, 1)[0]); commit(next, selectedId, "block.move");
       });
-      var remove = el("button", {type: "button", class: "pui-button pui-danger", text: "Delete", "aria-label": "Delete block"});
+      var remove = el("button", {type: "button", class: "pui-button pui-danger", text: self.t("chrome.delete", "Delete"), "aria-label": "Delete block"});
       remove.addEventListener("click", function () {
         var next = clone(ast); var current = findBlock(next.body, selectedId); if (!current) return;
         current.list.splice(current.index, 1); commit(next, null, "block.delete");
@@ -7079,22 +7135,22 @@
         editor.appendChild(name);
       }
       if (block.type === "if" || block.type === "while") {
-        editor.appendChild(el("span", {class: "pui-logic-edit-label", text: "Condition"}));
+        editor.appendChild(el("span", {class: "pui-logic-edit-label", text: self.t("chrome.condition", "Condition")}));
         editor.appendChild(drawExpression(block.condition, function (condition) { var next = clone(ast); findBlock(next.body, selectedId).block.condition = condition; commit(next, selectedId, "block.update"); }));
       }
       if (block.type === "repeat") {
-        editor.appendChild(el("span", {class: "pui-logic-edit-label", text: "Count"}));
+        editor.appendChild(el("span", {class: "pui-logic-edit-label", text: self.t("chrome.count", "Count")}));
         editor.appendChild(drawExpression(block.count, function (count) { var next = clone(ast); findBlock(next.body, selectedId).block.count = count; commit(next, selectedId, "block.update"); }));
       }
       if (block.type === "while") {
         var limit = el("input", {type: "number", min: "0", max: "256", class: "pui-logic-limit", "aria-label": "Loop limit"});
         limit.value = String(block.limit === undefined ? 8 : block.limit);
         limit.addEventListener("change", function () { var next = clone(ast); findBlock(next.body, selectedId).block.limit = Math.max(0, Math.min(256, Number(limit.value) || 0)); commit(next, selectedId, "block.update"); });
-        editor.appendChild(el("span", {class: "pui-logic-edit-label", text: "Limit"}));
+        editor.appendChild(el("span", {class: "pui-logic-edit-label", text: self.t("chrome.limit", "Limit")}));
         editor.appendChild(limit);
       }
       if (block.type === "return" || block.type === "expression" || block.type === "let" || block.type === "set") {
-        editor.appendChild(el("span", {class: "pui-logic-edit-label", text: "Value"}));
+        editor.appendChild(el("span", {class: "pui-logic-edit-label", text: self.t("chrome.value", "Value")}));
         editor.appendChild(drawExpression(block.value, function (value) { var next = clone(ast); findBlock(next.body, selectedId).block.value = value; commit(next, selectedId, "block.update"); }));
       }
       editor.appendChild(drawAdd(found.list, true));
@@ -7144,7 +7200,7 @@
       head.appendChild(el("span", {class: "pui-logic-count", text: (ast.body || []).length + " block" + ((ast.body || []).length === 1 ? "" : "s")}));
       if (ast.version !== undefined) head.appendChild(el("span", {class: "pui-logic-version", text: "v" + String(ast.version)}));
       root.appendChild(head);
-      if (!(ast.body || []).length) root.appendChild(el("p", {class: "pui-logic-empty", text: "No logic blocks."}));
+      if (!(ast.body || []).length) root.appendChild(el("p", {class: "pui-logic-empty", text: self.t("chrome.no_logic_blocks", "No logic blocks.")}));
       root.appendChild(drawList(ast.body));
       var editor = drawEditor();
       if (editor) root.appendChild(editor);
@@ -7160,8 +7216,8 @@
     var path = String(block.bind || "");
     var value = path ? this.adapter.getValue(path) : null;
     var label = String(block.label || block.id || "Workflow");
-    if (!Workflow) return el("p", {class: "pui-missing", text: "(workflow model PupitreWorkflow is not loaded)"});
-    if (!isObject(value)) return el("p", {class: "pui-missing", text: "(workflow value is missing)"});
+    if (!Workflow) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreWorkflow"})});
+    if (!isObject(value)) return el("p", {class: "pui-missing", text: this.t("diag.value_missing", "({kind} value is missing)", {kind: "workflow"})});
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var root = el("section", {class: "pui-workflow", "data-pui-workflow": path});
     if (a11y.name || label) root.setAttribute("aria-label", String(a11y.name || label));
@@ -7182,8 +7238,8 @@
     var head = el("div", {class: "pui-workflow-head"});
     head.appendChild(el("h4", {text: String(rec.value.title || rec.block.label || "Workflow")}));
     head.appendChild(el("span", {class: "pui-workflow-progress", text: state.progress + "% · " + state.completed.length + "/" + state.steps.length + " complete"}));
-    if (state.offline || (global.PupitreFile && !global.PupitreFile.isOnline())) head.appendChild(el("span", {class: "pui-workflow-offline", text: "Offline"}));
-    if (state.complete) head.appendChild(el("span", {class: "pui-workflow-complete", text: "Complete"}));
+    if (state.offline || (global.PupitreFile && !global.PupitreFile.isOnline())) head.appendChild(el("span", {class: "pui-workflow-offline", text: this.t("chrome.offline", "Offline")}));
+    if (state.complete) head.appendChild(el("span", {class: "pui-workflow-complete", text: this.t("chrome.complete", "Complete")}));
     rec.root.appendChild(head);
     var stepper = el("ol", {class: "pui-workflow-steps", role: "list"});
     state.steps.forEach(function (item, index) {
@@ -7215,12 +7271,12 @@
         body.appendChild(issues);
       }
       if (isObject(step.route)) {
-        var open = el("button", {type: "button", class: "pui-button", text: "Open step"});
+        var open = el("button", {type: "button", class: "pui-button", text: this.t("chrome.open_step", "Open step")});
         open.addEventListener("click", function () { self.navigate(step.route); });
         body.appendChild(open);
       }
       var actions = el("div", {class: "pui-workflow-actions"});
-      var back = el("button", {type: "button", class: "pui-button", text: "Back"});
+      var back = el("button", {type: "button", class: "pui-button", text: this.t("chrome.back", "Back")});
       back.disabled = state.currentIndex === 0;
       back.addEventListener("click", function () {
         var previous = state.steps[state.currentIndex - 1];
@@ -7229,7 +7285,7 @@
         self.workflowWrite(rec, {op: "workflow.back", id: rec.value.current});
         self.workflowRender(rec);
       });
-      var skip = el("button", {type: "button", class: "pui-button", text: "Skip"});
+      var skip = el("button", {type: "button", class: "pui-button", text: this.t("chrome.skip", "Skip")});
       skip.addEventListener("click", function () {
         if (state.skipped.indexOf(String(step.id)) < 0) state.skipped.push(String(step.id));
         rec.value.skipped = state.skipped;
@@ -7252,7 +7308,7 @@
     }
     if (state.captures.length) {
       var captures = el("div", {class: "pui-workflow-captures"});
-      captures.appendChild(el("h5", {text: "Capture manifest"}));
+      captures.appendChild(el("h5", {text: this.t("chrome.capture_manifest", "Capture manifest")}));
       var list = el("ul");
       state.captures.forEach(function (shot) {
         var item = el("li", {class: "pui-workflow-capture"});
@@ -7262,7 +7318,7 @@
         list.appendChild(item);
       });
       captures.appendChild(list);
-      var download = el("button", {type: "button", class: "pui-button", text: "Download capture manifest"});
+      var download = el("button", {type: "button", class: "pui-button", text: this.t("chrome.download_capture_manifest", "Download capture manifest")});
       download.addEventListener("click", function () {
         var manifest = Workflow.captureManifest(rec.value);
         self.workflowAction(rec, {op: "capture.manifest", manifest: manifest});
@@ -7291,8 +7347,8 @@
     var path = String(block.bind || "");
     var value = path ? this.adapter.getValue(path) : null;
     var label = String(block.label || block.id || "Canvas");
-    if (!Canvas) return el("p", {class: "pui-missing", text: "(canvas model PupitreCanvas is not loaded)"});
-    if (!isObject(value)) return el("p", {class: "pui-missing", text: "(canvas value is missing)"});
+    if (!Canvas) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreCanvas"})});
+    if (!isObject(value)) return el("p", {class: "pui-missing", text: this.t("diag.value_missing", "({kind} value is missing)", {kind: "canvas"})});
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var options = isObject(block.canvas_options) ? block.canvas_options : {};
     var root = el("section", {class: "pui-canvas", "data-pui-canvas": path});
@@ -7324,11 +7380,11 @@
     var count = el("span", {class: "pui-canvas-count", text: (value.handles || []).length + " handles · " + (value.layers || []).length + " layers"});
     head.appendChild(count);
     if (!block.readonly) {
-      var fit = el("button", {type: "button", class: "pui-button", text: "Fit"});
+      var fit = el("button", {type: "button", class: "pui-button", text: this.t("chrome.fit", "Fit")});
       fit.addEventListener("click", function () { self.canvasFit(rec); });
-      var undo = el("button", {type: "button", class: "pui-button", text: "Undo"});
+      var undo = el("button", {type: "button", class: "pui-button", text: this.t("chrome.undo", "Undo")});
       undo.addEventListener("click", function () { self.canvasUndo(rec); });
-      var redo = el("button", {type: "button", class: "pui-button", text: "Redo"});
+      var redo = el("button", {type: "button", class: "pui-button", text: this.t("chrome.redo", "Redo")});
       redo.addEventListener("click", function () { self.canvasRedo(rec); });
       head.appendChild(fit); head.appendChild(undo); head.appendChild(redo);
       var tools = el("div", {class: "pui-canvas-tools"});
@@ -7337,13 +7393,13 @@
         button.addEventListener("click", function () { self.canvasAlign(rec, entry[1], entry[2]); });
         tools.appendChild(button);
       });
-      var distributeH = el("button", {type: "button", class: "pui-button", text: "Dist H", "aria-label": "Distribute horizontally"});
+      var distributeH = el("button", {type: "button", class: "pui-button", text: this.t("chrome.dist_h", "Dist H"), "aria-label": "Distribute horizontally"});
       distributeH.addEventListener("click", function () { self.canvasDistribute(rec, "x"); });
-      var distributeV = el("button", {type: "button", class: "pui-button", text: "Dist V", "aria-label": "Distribute vertically"});
+      var distributeV = el("button", {type: "button", class: "pui-button", text: this.t("chrome.dist_v", "Dist V"), "aria-label": "Distribute vertically"});
       distributeV.addEventListener("click", function () { self.canvasDistribute(rec, "y"); });
       tools.appendChild(distributeH); tools.appendChild(distributeV);
       if (isObject(value.source)) {
-        var adopt = el("button", {type: "button", class: "pui-button", text: "Adopt source"});
+        var adopt = el("button", {type: "button", class: "pui-button", text: this.t("chrome.adopt_source", "Adopt source")});
         adopt.addEventListener("click", function () { self.canvasAdoptSource(rec); });
         tools.appendChild(adopt);
       }
@@ -7351,7 +7407,7 @@
         return isObject(region) && (isObject(region.alpha) || isObject(region.beta));
       });
       if (isObject(value.paint) || hasRegionMaps) {
-        var paint = el("button", {type: "button", class: "pui-button pui-canvas-paint-toggle", text: "Paint", "aria-pressed": "false"});
+        var paint = el("button", {type: "button", class: "pui-button pui-canvas-paint-toggle", text: this.t("chrome.paint", "Paint"), "aria-pressed": "false"});
         paint.addEventListener("click", function () {
           rec.paintMode = !rec.paintMode;
           paint.setAttribute("aria-pressed", rec.paintMode ? "true" : "false");
@@ -7425,7 +7481,7 @@
       root.appendChild(live);
     }
     var outline = el("details", {class: "pui-canvas-outline"});
-    outline.appendChild(el("summary", {text: "Canvas outline"}));
+    outline.appendChild(el("summary", {text: this.t("chrome.canvas_outline", "Canvas outline")}));
     var list = el("ul");
     (value.handles || []).forEach(function (handle) {
       if (!isObject(handle)) return;
@@ -7766,7 +7822,7 @@
       stage.appendChild(button);
       rec.stageButtons[entry[0]] = button;
     });
-    var fitRegion = el("button", {type: "button", class: "pui-button pui-canvas-fit-region", text: "Fit region"});
+    var fitRegion = el("button", {type: "button", class: "pui-button pui-canvas-fit-region", text: this.t("chrome.fit_region", "Fit region")});
     fitRegion.addEventListener("click", function () { self.canvasFitRegion(rec); });
     stage.appendChild(fitRegion);
     rec.fitRegionButton = fitRegion;
@@ -8145,8 +8201,8 @@
     var path = String(block.bind || "");
     var value = path ? this.adapter.getValue(path) : null;
     var label = String(block.label || block.id || "Project");
-    if (!Project) return el("p", {class: "pui-missing", text: "(project model PupitreProject is not loaded)"});
-    if (!isObject(value)) return el("p", {class: "pui-missing", text: "(project value is missing)"});
+    if (!Project) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreProject"})});
+    if (!isObject(value)) return el("p", {class: "pui-missing", text: this.t("diag.value_missing", "({kind} value is missing)", {kind: "project"})});
     var options = isObject(block.project_options) ? block.project_options : {};
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var root = el("section", {class: "pui-project", "data-pui-project": path});
@@ -8160,15 +8216,15 @@
     head.appendChild(badges);
     root.appendChild(head);
     var actions = el("div", {class: "pui-project-actions"});
-    var newButton = el("button", {type: "button", class: "pui-button", text: "New"});
+    var newButton = el("button", {type: "button", class: "pui-button", text: this.t("chrome.new", "New")});
     newButton.addEventListener("click", function () { self.projectCommand(rec, "project.new"); });
-    var open = el("button", {type: "button", class: "pui-button", text: "Open"});
+    var open = el("button", {type: "button", class: "pui-button", text: this.t("chrome.open", "Open")});
     open.addEventListener("click", function () { self.projectCommand(rec, "project.open"); });
-    var save = el("button", {type: "button", class: "pui-button pui-primary", text: "Save"});
+    var save = el("button", {type: "button", class: "pui-button pui-primary", text: this.t("chrome.save", "Save")});
     save.addEventListener("click", function () { self.projectCommand(rec, "project.save"); });
-    var importButton = el("button", {type: "button", class: "pui-button", text: "Import"});
+    var importButton = el("button", {type: "button", class: "pui-button", text: this.t("chrome.import", "Import")});
     importButton.addEventListener("click", function () { self.projectCommand(rec, "project.import"); });
-    var exportButton = el("button", {type: "button", class: "pui-button", text: "Export"});
+    var exportButton = el("button", {type: "button", class: "pui-button", text: this.t("chrome.export", "Export")});
     exportButton.addEventListener("click", function () { self.projectCommand(rec, "project.export"); });
     actions.appendChild(newButton); actions.appendChild(open); actions.appendChild(save);
     if (options.allow_import !== false) actions.appendChild(importButton);
@@ -8275,7 +8331,7 @@
     summary.appendChild(summaryText);
     var status = el("span", {class: "pui-disclosure-status"});
     summary.appendChild(status);
-    var modified = el("span", {class: "pui-disclosure-modified", text: "modified"});
+    var modified = el("span", {class: "pui-disclosure-modified", text: this.t("chrome.modified", "modified")});
     summary.appendChild(modified);
     summary.appendChild(el("span", {class: "pui-disclosure-chevron", "aria-hidden": "true", text: open ? "▾" : "▸"}));
     head.appendChild(summary);
@@ -8387,7 +8443,7 @@
     var self = this;
     var Selection = global.PupitreSelection;
     var path = String(block.bind || "");
-    if (!Selection) return el("p", {class: "pui-missing", text: "(selection model PupitreSelection is not loaded)"});
+    if (!Selection) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreSelection"})});
     var root = el("section", {class: "pui-selection", "data-pui-selection": path, role: "group"});
     var label = String(block.label || block.id || "Selection");
     var a11y = isObject(block.a11y) ? block.a11y : {};
@@ -8412,14 +8468,14 @@
         body.appendChild(el("p", {class: "pui-selection-empty", text: self.t("selection.none", "No selection.")}));
         return;
       }
-      if (state.active) body.appendChild(el("span", {class: "pui-selection-active", text: "Active: " + state.active}));
+      if (state.active) body.appendChild(el("span", {class: "pui-selection-active", text: self.t("chrome.active", "Active: {name}", {name: state.active})}));
       if (state.kind) body.appendChild(el("span", {class: "pui-selection-kind", text: state.kind}));
       var chips = el("div", {class: "pui-selection-chips"});
       state.ids.forEach(function (id) {
         chips.appendChild(el("span", {class: "pui-selection-chip" + (id === state.active ? " is-active" : ""), text: id}));
       });
       body.appendChild(chips);
-      if (state.mixed.length) body.appendChild(el("span", {class: "pui-selection-mixed", text: "Mixed: " + state.mixed.join(", ")}));
+      if (state.mixed.length) body.appendChild(el("span", {class: "pui-selection-mixed", text: self.t("chrome.mixed", "Mixed: {names}", {names: state.mixed.join(", ")})}));
       (rec.options.context || block.context || []).forEach(function (item) {
         if (!isObject(item)) return;
         var button = el("button", {type: "button", class: "pui-button", text: String(item.label || item.id || "Action")});
@@ -8832,7 +8888,7 @@
       var self = this;
       var fields = rec.inspectorFields = {};
       var head = el("div", {class: "pui-media-inspector-head"});
-      head.appendChild(el("strong", {text: "Segment"}));
+      head.appendChild(el("strong", {text: this.t("chrome.segment", "Segment")}));
       fields.title = el("span", {class: "pui-media-inspector-title"});
       head.appendChild(fields.title);
       rec.inspector.appendChild(head);
@@ -8851,7 +8907,7 @@
       });
       var enabledRow = el("label", {class: "pui-media-inspector-enabled"});
       enabledRow.appendChild(fields.enabled);
-      enabledRow.appendChild(el("span", {text: "Enabled"}));
+      enabledRow.appendChild(el("span", {text: this.t("chrome.enabled", "Enabled")}));
       grid.appendChild(enabledRow);
       rec.inspector.appendChild(grid);
       var commit = function (intent) {
@@ -9165,7 +9221,8 @@
     return {label: String(value.label || rec.block.label || rec.text("title", "Binding")), target: String(value.target || ""), control: controlText,
       value: value.value, valueText: value.valueText !== undefined ? String(value.valueText) : (value.value !== undefined ? String(value.value) : ""),
       state: String(value.state || state), learning: value.learning === true, error: error, conflict: conflict, disabled: value.disabled === true,
-      canLearn: value.canLearn !== false, canClear: value.canClear !== false && !!controlText};
+      canLearn: value.canLearn !== false, canClear: value.canClear !== false && !!controlText,
+      canTest: value.canTest !== false && !!controlText && value.learning !== true};
   };
 
   Renderer.prototype.bindingAction = function (rec, intent) {
@@ -9175,6 +9232,73 @@
     }
     this.adapter.announce("warning", "The host does not expose binding actions.");
     return false;
+  };
+
+  /** A field-local MIDI affordance. The renderer only emits an intent; the
+   * host owns devices, learn capture, persistence and conflict policy. */
+  Renderer.prototype.midiAffordance = function (rec, field) {
+    var self = this;
+    var row = el("div", {class: "pui-midi-row"});
+    var button = el("button", {type: "button", class: "pui-button pui-midi-map", "data-pui-midi": rec.path, "aria-label": this.t("midi.learn", "Learn MIDI mapping") + ": " + this.labelText(field), text: this.t("midi.map", "MIDI")});
+    var status = el("span", {class: "pui-midi-status", role: "status", "aria-live": "polite"});
+    rec.midi = {button: button, status: status, data: null};
+    button.addEventListener("click", function (event) {
+      if (event && event.preventDefault) event.preventDefault();
+      var data = rec.midi.data || {};
+      self.midiAction(rec, {op: data.learning ? "cancel" : "learn", path: rec.path, config: {
+        min: field.min, max: field.max, curve: field.curve, step: field.step,
+        invert: !!field.invert, smoothingMs: field.smoothingMs, takeover: field.takeover
+      }});
+    });
+    row.appendChild(button);
+    row.appendChild(status);
+    if (typeof this.adapter.midiAction !== "function") {
+      button.disabled = true;
+      button.title = this.t("midi.unavailable", "MIDI mapping is not available in this host.");
+      status.textContent = button.title;
+    } else {
+      if (typeof this.adapter.getMidiState === "function") {
+        try { this.midiRefresh(rec, this.adapter.getMidiState(rec.path)); } catch (error) { this.midiRefresh(rec); }
+      } else this.midiRefresh(rec);
+      if (typeof this.adapter.subscribeMidi === "function") {
+        try { rec.midi.unsubscribe = this.adapter.subscribeMidi(rec.path, function (data) { if (isObject(data)) self.midiRefresh(rec, data); }); } catch (error) {}
+      }
+    }
+    return row;
+  };
+
+  Renderer.prototype.midiAction = function (rec, intent) {
+    if (typeof this.adapter.midiAction !== "function") {
+      this.adapter.announce("warning", this.t("midi.unavailable", "MIDI mapping is not available in this host."));
+      return false;
+    }
+    try {
+      var result = this.adapter.midiAction(intent, rec.block);
+      if (isObject(result)) this.midiRefresh(rec, result);
+      return result;
+    } catch (error) {
+      this.adapter.announce("error", "MIDI action failed: " + String(error && error.message || error));
+      return false;
+    }
+  };
+
+  Renderer.prototype.midiRefresh = function (rec, update) {
+    if (!rec || !rec.midi) return;
+    var data = isObject(update) ? update : null;
+    if (!data && typeof this.adapter.getMidiState === "function") {
+      try { data = this.adapter.getMidiState(rec.path); } catch (error) { data = null; }
+    }
+    data = isObject(data) ? data : {};
+    rec.midi.data = data;
+    var learning = data.learning === true;
+    rec.midi.button.textContent = learning ? this.t("midi.cancel", "Cancel") : this.t("midi.map", "MIDI");
+    rec.midi.button.setAttribute("aria-pressed", learning ? "true" : "false");
+    rec.midi.button.setAttribute("data-state", String(data.state || (learning ? "learning" : "idle")));
+    rec.midi.button.title = data.control ? String(data.control) : this.t("midi.learn", "Learn MIDI mapping");
+    var message = data.conflict || data.error || (learning ? this.t("midi.move", "Move a control to learn…") : "");
+    rec.midi.status.textContent = message || "";
+    rec.midi.status.hidden = !message;
+    rec.midi.status.setAttribute("data-tone", data.conflict || data.error ? "error" : learning ? "info" : "");
   };
 
   Renderer.prototype.bindingRefresh = function (rec, update) {
@@ -9191,6 +9315,7 @@
     rec.learn.disabled = data.disabled || (data.learning ? false : !data.canLearn);
     rec.learn.setAttribute("aria-busy", data.learning ? "true" : "false");
     rec.clear.disabled = data.disabled || !data.canClear || data.learning;
+    if (rec.test) rec.test.disabled = data.disabled || !data.canTest;
     rec.root.setAttribute("data-state", data.state);
     var message = data.error || data.conflict || (data.learning ? rec.text("move", "Move a control to learn…") : "");
     rec.status.textContent = message;
@@ -9215,17 +9340,19 @@
     var control = el("output", {class: "pui-binding-control", "aria-live": "polite"});
     var valueText = el("output", {class: "pui-binding-value"});
     var learn = el("button", {type: "button", class: "pui-button pui-primary", text: text("learn", "Learn")});
+    var test = el("button", {type: "button", class: "pui-button", text: text("test", "Test")});
     var clear = el("button", {type: "button", class: "pui-button", text: text("clear", "Clear")});
     learn.addEventListener("click", function () {
       var value = self.bindingValue(rec);
       self.bindingAction(rec, {op: value.learning ? "cancel" : "learn", target: value.target});
     });
+    test.addEventListener("click", function () { self.bindingAction(rec, {op: "test"}); });
     clear.addEventListener("click", function () { self.bindingAction(rec, {op: "clear"}); });
-    row.appendChild(control); row.appendChild(valueText); row.appendChild(learn); row.appendChild(clear);
+    row.appendChild(control); row.appendChild(valueText); row.appendChild(learn); row.appendChild(test); row.appendChild(clear);
     root.appendChild(row);
     var status = el("p", {class: "pui-binding-status", role: "status", "aria-live": "polite", hidden: true});
     root.appendChild(status);
-    rec.bindingLabel = label; rec.target = target; rec.control = control; rec.valueText = valueText; rec.learn = learn; rec.clear = clear; rec.status = status;
+    rec.bindingLabel = label; rec.target = target; rec.control = control; rec.valueText = valueText; rec.learn = learn; rec.test = test; rec.clear = clear; rec.status = status;
     if (typeof this.adapter.subscribeBindings === "function") {
       try { rec.unsubscribe = this.adapter.subscribeBindings(path, function (data) { if (isObject(data)) self.bindingRefresh(rec, data); }); } catch (error) {}
     }
@@ -9886,8 +10013,8 @@
     else root.setAttribute("aria-label", label);
     var head = el("div", {class: "pui-history-head"}, el("h4", {text: label}));
     root.appendChild(head);
-    var undo = el("button", {type: "button", class: "pui-button", text: "Undo"});
-    var redo = el("button", {type: "button", class: "pui-button", text: "Redo"});
+    var undo = el("button", {type: "button", class: "pui-button", text: this.t("chrome.undo", "Undo")});
+    var redo = el("button", {type: "button", class: "pui-button", text: this.t("chrome.redo", "Redo")});
     undo.addEventListener("click", function () { self.undo(); });
     redo.addEventListener("click", function () { self.redo(); });
     head.appendChild(undo);
@@ -9919,7 +10046,7 @@
     rec.list.textContent = "";
     rec.entryEls = [];
     if (!data.entries.length) {
-      rec.list.appendChild(el("li", {class: "pui-history-empty", text: "No history yet."}));
+      rec.list.appendChild(el("li", {class: "pui-history-empty", text: this.t("chrome.no_history", "No history yet.")}));
     }
     data.entries.forEach(function (entry, index) {
       if (!isObject(entry)) entry = {label: String(entry)};
@@ -9970,8 +10097,8 @@
     var path = String(block.bind || "");
     var value = path ? this.adapter.getValue(path) : null;
     var label = String(block.label || block.id || "Command log");
-    if (!CommandLog) return el("p", {class: "pui-missing", text: "(command log model PupitreCommandLog is not loaded)"});
-    if (!isObject(value)) return el("p", {class: "pui-missing", text: "(command log value is missing)"});
+    if (!CommandLog) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreCommandLog"})});
+    if (!isObject(value)) return el("p", {class: "pui-missing", text: this.t("diag.value_missing", "({kind} value is missing)", {kind: "command log"})});
     var options = isObject(block.commandlog_options) ? block.commandlog_options : {};
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var root = el("section", {class: "pui-commandlog", "data-pui-commandlog": path});
@@ -9989,7 +10116,7 @@
       });
       head.appendChild(clearButton);
     }
-    var historyButton = el("button", {type: "button", class: "pui-button", text: "History", "aria-haspopup": "dialog", "aria-expanded": "false"});
+    var historyButton = el("button", {type: "button", class: "pui-button", text: this.t("chrome.history", "History"), "aria-haspopup": "dialog", "aria-expanded": "false"});
     head.appendChild(historyButton);
     root.appendChild(head);
     var statusLine = el("div", {class: "pui-commandlog-status", role: "status", "aria-live": "polite"});
@@ -9998,9 +10125,9 @@
     root.appendChild(failures);
     var dialog = el("dialog", {class: "pui-dialog pui-commandlog-history", "aria-labelledby": this.id("commandlog-title")});
     var historyHead = el("div", {class: "pui-commandlog-history-head"});
-    var title = el("h5", {id: this.id("commandlog-title"), text: "Command history"});
+    var title = el("h5", {id: this.id("commandlog-title"), text: this.t("chrome.command_history", "Command history")});
     historyHead.appendChild(title);
-    var close = el("button", {type: "button", class: "pui-button pui-commandlog-close", text: "Close"});
+    var close = el("button", {type: "button", class: "pui-button pui-commandlog-close", text: this.t("chrome.close", "Close")});
     close.addEventListener("click", function () { dialog.close(); historyButton.setAttribute("aria-expanded", "false"); });
     historyHead.appendChild(close);
     dialog.appendChild(historyHead);
@@ -10040,7 +10167,7 @@
     rec.statusLine.appendChild(el("span", {class: "pui-commandlog-meta", text: state.total + " entries · " + state.failed.length + " failed target" + (state.failed.length === 1 ? "" : "s") + (state.rolledBack ? " · " + state.rolledBack + " rolled back" : "")}));
     rec.failures.textContent = "";
     if (state.failed.length) {
-      rec.failures.appendChild(el("span", {class: "pui-commandlog-failure-label", text: "Failed targets: "}));
+      rec.failures.appendChild(el("span", {class: "pui-commandlog-failure-label", text: this.t("chrome.failed_targets", "Failed targets: ")}));
       rec.failures.appendChild(el("span", {text: state.failed.map(function (entry) { return String(entry.target || entry.op || entry.id); }).join(", ")}));
     }
     rec.historyButton.textContent = "History (" + state.total + ")";
@@ -10055,7 +10182,7 @@
       item.appendChild(el("span", {class: "pui-commandlog-meta", text: String(entry.actor || "host") + (entry.at ? " · " + String(entry.at) : "")}));
       rec.list.appendChild(item);
     });
-    if (!state.entries.length) rec.list.appendChild(el("li", {class: "pui-commandlog-empty", text: "No commands yet."}));
+    if (!state.entries.length) rec.list.appendChild(el("li", {class: "pui-commandlog-empty", text: this.t("chrome.no_commands", "No commands yet.")}));
   };
 
   /** ARIA tree/navigator. Host owns nodes/actions; PUI owns folds, ARIA,
@@ -10066,8 +10193,8 @@
     var path = String(block.bind || "");
     var value = path ? this.adapter.getValue(path) : null;
     var label = String(block.label || block.id || "Tree");
-    if (!Tree) return el("p", {class: "pui-missing", text: "(tree model PupitreTree is not loaded)"});
-    if (!isObject(value)) return el("p", {class: "pui-missing", text: "(tree value is missing)"});
+    if (!Tree) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreTree"})});
+    if (!isObject(value)) return el("p", {class: "pui-missing", text: this.t("diag.value_missing", "({kind} value is missing)", {kind: "tree"})});
     var options = isObject(block.tree_options) ? block.tree_options : {};
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var root = el("section", {class: "pui-tree", "data-pui-tree": path});
@@ -10199,6 +10326,8 @@
     var node = found.node;
     var label = row.querySelector(".pui-tree-label");
     if (label) label.textContent = String(node.label || id);
+    var rowTitle = this.treeRowTitle(node);
+    if (rowTitle) row.title = rowTitle; else row.removeAttribute("title");
     this.treeSetPart(row, ".pui-tree-kind", "pui-tree-kind", node.kind);
     this.treeSetPart(row, ".pui-tree-badges", "pui-tree-badges", Tree.badgesText(node));
     this.treeSetPart(row, ".pui-tree-status", "pui-tree-status", node.status === undefined ? "" : node.status);
@@ -10280,6 +10409,13 @@
     rec.count.textContent = customCount || (display.query ? (shown + " / " + total + " root" + (total === 1 ? "" : "s")) : (total + " root" + (total === 1 ? "" : "s")));
   };
 
+  Renderer.prototype.treeRowTitle = function (node) {
+    var parts = [];
+    if (node && node.label !== undefined && node.label !== null && String(node.label) !== "") parts.push(String(node.label));
+    if (node && node.detail !== undefined && node.detail !== null && String(node.detail) !== "") parts.push(String(node.detail));
+    return parts.join(" · ");
+  };
+
   Renderer.prototype.treeRender = function (rec) {
     var self = this;
     var Tree = global.PupitreTree;
@@ -10300,6 +10436,8 @@
         var isExpanded = children.length > 0 && !!display.expanded[id];
         var row = el("div", {class: "pui-tree-row" + (rec.selected[id] ? " is-selected" : "") + (node.selectable === false ? " is-unselectable" : ""), role: "treeitem", "data-node-id": id,
           "aria-posinset": String(index + 1), "aria-setsize": String(nodes.length)});
+        var rowTitle = self.treeRowTitle(node);
+        if (rowTitle) row.title = rowTitle;
         if (node.tone) row.setAttribute("data-tone", String(node.tone));
         if (node.selectable === false) row.setAttribute("aria-disabled", "true");
         row.depth = 0;
@@ -10724,7 +10862,7 @@
     var self = this;
     var Inspector = global.PupitreInspector;
     var label = String(block.label || block.id || "Inspector");
-    if (!Inspector) return el("p", {class: "pui-missing", text: "(inspector model PupitreInspector is not loaded)"});
+    if (!Inspector) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreInspector"})});
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var root = el("section", {class: "pui-inspector", "data-pui-inspector": String(block.bind || block.id || ""), role: String(a11y.role || "group")});
     if (a11y.name || label) root.setAttribute("aria-label", String(a11y.name || label));
@@ -10809,7 +10947,7 @@
     rec.head = null;
     var ids = read.selection.ids || [];
     if (!ids.length) {
-      var empty = isObject(rec.block.empty) ? rec.block.empty : (isObject(read.schema.empty) ? read.schema.empty : {kind: "note", text: "Select one or more objects."});
+      var empty = isObject(rec.block.empty) ? rec.block.empty : (isObject(read.schema.empty) ? read.schema.empty : {kind: "note", text: this.t("chrome.select_objects", "Select one or more objects.")});
       rec.root.appendChild(this.buildBlock(empty, {section: {id: String(rec.block.id || "inspector")}}));
       return;
     }
@@ -11282,7 +11420,7 @@
         var rawOpacity = Number(row[options.opacityKey]);
         if (!Number.isFinite(rawOpacity)) rawOpacity = options.min;
         var opacityWrap = el("label", {class: "pui-layer-control pui-layer-opacity"});
-        opacityWrap.appendChild(el("span", {class: "pui-layer-control-label", text: "Opacity"}));
+        opacityWrap.appendChild(el("span", {class: "pui-layer-control-label", text: self.t("chrome.opacity", "Opacity")}));
         opacity = el("input", {type: "range", min: options.min, max: options.max, step: options.step, value: rawOpacity, "aria-label": "Opacity for " + display.title});
         opacityValue = el("output", {class: "pui-layer-value", text: String(rawOpacity)});
         // A mixer fader must follow the pointer while it moves. Emit a
@@ -11321,7 +11459,7 @@
       var fit = null;
       if (isObject(row) && row[options.fitKey] !== undefined) {
         var fitWrap = el("label", {class: "pui-layer-control pui-layer-fit"});
-        fitWrap.appendChild(el("span", {class: "pui-layer-control-label", text: "Fit"}));
+        fitWrap.appendChild(el("span", {class: "pui-layer-control-label", text: self.t("chrome.fit", "Fit")}));
         fit = el("select", {"aria-label": "Fit for " + display.title});
         options.fit.forEach(function (option) {
           fit.appendChild(el("option", {value: option.value, text: option.label}));
@@ -11455,7 +11593,7 @@
     root.appendChild(rec.list);
     rec.empty = block.empty && isObject(block.empty)
       ? this.buildBlock(block.empty, {section: {id: String(block.id || "layers")}})
-      : el("p", {class: "pui-note", text: "No layers."});
+      : el("p", {class: "pui-note", text: this.t("chrome.no_layers", "No layers.")});
     root.appendChild(rec.empty);
     if (isArray(block.actions) && block.actions.length) root.appendChild(this.buildActions(block.actions, "layers"));
     this.layersRecords.push(rec);
@@ -11987,8 +12125,8 @@
     var path = String(block.bind || "");
     var raw = path ? this.adapter.getValue(path) : null;
     var label = String(block.label || block.id || "Scene");
-    if (!Scene) return el("p", {class: "pui-missing", text: "(scene model PupitreScene is not loaded)"});
-    if (!isObject(raw)) return el("p", {class: "pui-missing", text: "(scene value is missing)"});
+    if (!Scene) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreScene"})});
+    if (!isObject(raw)) return el("p", {class: "pui-missing", text: this.t("diag.value_missing", "({kind} value is missing)", {kind: "scene"})});
     var options = isObject(block.scene_options) ? block.scene_options : {};
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var root = el("section", {class: "pui-scene", "data-pui-scene": path, role: String(a11y.role || "group")});
@@ -13064,8 +13202,8 @@
     var value = path ? this.adapter.getValue(path) : null;
     var Stage = global.PupitreStage;
     var label = String(block.label || block.id || "Stage");
-    if (!Stage) return el("p", {class: "pui-missing", text: "(stage model PupitreStage is not loaded)"});
-    if (!isObject(value)) return el("p", {class: "pui-missing", text: "(stage value is missing)"});
+    if (!Stage) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreStage"})});
+    if (!isObject(value)) return el("p", {class: "pui-missing", text: this.t("diag.value_missing", "({kind} value is missing)", {kind: "stage"})});
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var root = el("section", {class: "pui-stage", "data-pui-stage": path, role: "group"});
     if (a11y.name || label) root.setAttribute("aria-label", String(a11y.name || label));
@@ -13085,14 +13223,14 @@
     var head = el("div", {class: "pui-stage-head"});
     head.appendChild(el("h4", {text: String(rec.block.label || rec.block.id || "Stage")}));
     if (project.name) head.appendChild(el("span", {class: "pui-stage-project", text: String(project.name)}));
-    if (project.offline) head.appendChild(el("span", {class: "pui-stage-badge is-offline", text: "Offline"}));
-    if (project.dirty) head.appendChild(el("span", {class: "pui-stage-badge is-dirty", text: "Unsaved"}));
-    if (value.draft) head.appendChild(el("span", {class: "pui-stage-badge", text: "Draft"}));
+    if (project.offline) head.appendChild(el("span", {class: "pui-stage-badge is-offline", text: this.t("chrome.offline", "Offline")}));
+    if (project.dirty) head.appendChild(el("span", {class: "pui-stage-badge is-dirty", text: this.t("chrome.unsaved", "Unsaved")}));
+    if (value.draft) head.appendChild(el("span", {class: "pui-stage-badge", text: this.t("chrome.draft", "Draft")}));
     head.appendChild(el("span", {class: "pui-stage-sync is-" + String(value.sync || "in_sync"), text: Stage.syncLabel(value.sync)}));
     if (!readonly) {
-      var open = el("button", {type: "button", class: "pui-button", text: "Open project"});
+      var open = el("button", {type: "button", class: "pui-button", text: this.t("chrome.open_project", "Open project")});
       open.addEventListener("click", function () { self.stageCommand(rec, {op: "project.open", path: project.path || ""}); });
-      var save = el("button", {type: "button", class: "pui-button", text: "Save project"});
+      var save = el("button", {type: "button", class: "pui-button", text: this.t("chrome.save_project", "Save project")});
       save.addEventListener("click", function () { self.stageCommand(rec, {op: "project.save", path: project.path || ""}); });
       head.appendChild(open);
       head.appendChild(save);
@@ -13108,8 +13246,8 @@
       modes.appendChild(button);
     });
     var crossfade = el("label", {class: "pui-stage-crossfade"});
-    crossfade.appendChild(el("span", {text: "Crossfade"}));
-    var crossfadeInput = el("input", {type: "range", min: "0", max: "1", step: "0.01", "aria-label": "Crossfade"});
+    crossfade.appendChild(el("span", {text: this.t("chrome.crossfade", "Crossfade")}));
+    var crossfadeInput = el("input", {type: "range", min: "0", max: "1", step: "0.01", "aria-label": this.t("chrome.crossfade", "Crossfade")});
     crossfadeInput.value = String(Stage.clampCrossfade(value.crossfade));
     crossfadeInput.disabled = readonly;
     crossfadeInput.addEventListener("input", function () { self.stageSetCrossfade(rec, Number(crossfadeInput.value)); });
@@ -13141,7 +13279,7 @@
     if (isObject(value.conflict)) {
       var conflict = value.conflict;
       var box = el("div", {class: "pui-stage-conflict", role: "alert"});
-      box.appendChild(el("h5", {text: "Conflict · " + String(conflict.path || conflict.id || "value")}));
+      box.appendChild(el("h5", {text: this.t("chrome.conflict", "Conflict · {name}", {name: String(conflict.path || conflict.id || "value")})}));
       if (conflict.reason) box.appendChild(el("p", {class: "pui-stage-conflict-reason", text: String(conflict.reason)}));
       var sides = el("div", {class: "pui-stage-conflict-sides"});
       ["base", "local", "remote"].forEach(function (name) {
@@ -13165,7 +13303,7 @@
     }
     if (isArray(value.commands) && value.commands.length) {
       var log = el("details", {class: "pui-stage-log"});
-      log.appendChild(el("summary", {text: "Command log · " + value.commands.length}));
+      log.appendChild(el("summary", {text: this.t("chrome.command_log", "Command log · {count}", {count: value.commands.length})}));
       var list = el("ul");
       value.commands.slice(-20).reverse().forEach(function (command) {
         if (!isObject(command)) return;
@@ -13182,11 +13320,11 @@
     }
     if (isArray(value.unsupported) && value.unsupported.length) {
       var unsupported = el("div", {class: "pui-stage-unsupported"});
-      unsupported.appendChild(el("strong", {text: "Unsupported: "}));
+      unsupported.appendChild(el("strong", {text: this.t("diag.unsupported", "Unsupported: {kind}", {kind: ""})}));
       unsupported.appendChild(el("span", {text: value.unsupported.map(String).join(", ")}));
       rec.root.appendChild(unsupported);
     }
-    if (isArray(value.pinned) && value.pinned.length) rec.root.appendChild(el("p", {class: "pui-stage-pinned", text: "Pinned: " + value.pinned.map(String).join(", ")}));
+    if (isArray(value.pinned) && value.pinned.length) rec.root.appendChild(el("p", {class: "pui-stage-pinned", text: this.t("chrome.pinned_label", "Pinned: {list}", {list: value.pinned.map(String).join(", ")})}));
 
     var status = el("p", {class: "pui-stage-status", role: "status", "aria-live": "polite"});
     status.textContent = rec.statusText || (project.offline ? "Offline preview; host keeps the live output untouched." : "Stage ready.");
@@ -13307,8 +13445,8 @@
     var path = String(block.bind || "");
     var value = path ? this.adapter.getValue(path) : null;
     var label = String(block.label || block.id || "Timeline");
-    if (!Timeline) return el("p", {class: "pui-missing", text: "(timeline model PupitreTimeline is not loaded)"});
-    if (!isObject(value)) return el("p", {class: "pui-missing", text: "(timeline value is missing)"});
+    if (!Timeline) return el("p", {class: "pui-missing", text: this.t("diag.model_missing", "({model} model is not loaded)", {model: "PupitreTimeline"})});
+    if (!isObject(value)) return el("p", {class: "pui-missing", text: this.t("diag.value_missing", "({kind} value is missing)", {kind: "timeline"})});
     var a11y = isObject(block.a11y) ? block.a11y : {};
     var options = isObject(block.timeline_options) ? block.timeline_options : {};
     var root = el("section", {class: "pui-timeline", "data-pui-timeline": path, role: "group"});
@@ -13325,7 +13463,7 @@
     if (options.scope === "clip") head.appendChild(el("span", {class: "pui-timeline-scope", text: options.context ? "Clip · " + String(options.context) : "Clip"}));
     var count = el("span", {class: "pui-timeline-count", text: (value.tracks || []).length + " tracks · " + (value.keys || []).length + " keys"});
     head.appendChild(count);
-    var loop = el("button", {type: "button", class: "pui-button pui-timeline-loop", text: "Loop"});
+    var loop = el("button", {type: "button", class: "pui-button pui-timeline-loop", text: this.t("chrome.loop", "Loop")});
     loop.setAttribute("aria-pressed", value.loop ? "true" : "false");
     loop.disabled = !!block.readonly;
     loop.addEventListener("click", function () {
@@ -13335,7 +13473,7 @@
     });
     head.appendChild(loop);
     if (!block.readonly) {
-      var addKey = el("button", {type: "button", class: "pui-button", text: "Add key"});
+      var addKey = el("button", {type: "button", class: "pui-button", text: this.t("chrome.add_key", "Add key")});
       addKey.addEventListener("click", function () { self.timelineAddKey(rec); });
       head.appendChild(addKey);
     }
@@ -13352,7 +13490,7 @@
     root.appendChild(head);
     var body = el("div", {class: "pui-timeline-body"});
     var labels = el("div", {class: "pui-timeline-labels"});
-    labels.appendChild(el("div", {class: "pui-timeline-label-head", text: "Track"}));
+    labels.appendChild(el("div", {class: "pui-timeline-label-head", text: this.t("chrome.track", "Track")}));
     body.appendChild(labels);
     var lanes = el("div", {class: "pui-timeline-lanes"});
     body.appendChild(lanes);
@@ -13385,7 +13523,7 @@
     var groups = {labels: rec.labelsEl, lanes: rec.lanesEl};
     if (!groups.labels || !groups.lanes) return;
     groups.labels.textContent = "";
-    groups.labels.appendChild(el("div", {class: "pui-timeline-label-head", text: "Track"}));
+    groups.labels.appendChild(el("div", {class: "pui-timeline-label-head", text: this.t("chrome.track", "Track")}));
     groups.lanes.textContent = "";
     var ruler = el("div", {class: "pui-timeline-ruler", "aria-hidden": "true"});
     for (var tick = 0; tick <= 4; tick++) {
@@ -13476,7 +13614,7 @@
     var self = this;
     var Timeline = global.PupitreTimeline;
     var inspector = el("div", {class: "pui-timeline-inspector"});
-    inspector.appendChild(el("span", {class: "pui-timeline-inspector-title", text: "Key " + String(rec.selectedKey.id || "?")}));
+    inspector.appendChild(el("span", {class: "pui-timeline-inspector-title", text: this.t("chrome.key", "Key {name}", {name: String(rec.selectedKey.id || "?")})}));
     var curve = el("select", {"aria-label": "Key curve"});
     Timeline.CURVES.forEach(function (name) {
       var option = el("option", {value: name, text: name});
@@ -13508,7 +13646,7 @@
       self.timelineRender(rec);
     });
     inspector.appendChild(timeInput);
-    var removeKey = el("button", {type: "button", class: "pui-button pui-timeline-remove-key", text: "Delete key"});
+    var removeKey = el("button", {type: "button", class: "pui-button pui-timeline-remove-key", text: this.t("chrome.delete_key", "Delete key")});
     removeKey.disabled = !!rec.block.readonly;
     removeKey.addEventListener("click", function () {
       if (rec.block.readonly) return;
@@ -13658,7 +13796,7 @@
   Renderer.prototype.buildField = function (block, context) {
     var field = this.effective(block);
     var path = String(field.bind || "");
-    if (!path) return el("p", {class: "pui-missing", text: "(field without bind)"});
+    if (!path) return el("p", {class: "pui-missing", text: this.t("diag.field_no_bind", "(field without bind)")});
     var widget = String(field.widget || "text");
     var root = el("div", {class: "pui-field", "data-pui-block": "", "data-pui-path": path});
     var rec = {
@@ -13745,7 +13883,7 @@
         }
       }
       var control = this.controlFor(field, widget, id, rec);
-      if (!control) return el("p", {class: "pui-missing", text: "(no widget for " + widget + ")"});
+      if (!control) return el("p", {class: "pui-missing", text: this.t("diag.no_widget", "(no widget for {widget})", {widget: widget})});
       if (widget === "knob") {
         var knobRow = el("div", {class: "pui-control-row"});
         knobRow.appendChild(control);
@@ -13770,6 +13908,10 @@
       if (!rec.control) rec.control = control;
     }
     if (rec.readonly || rec.disabled) rec.inputs.forEach(function (input) { input.disabled = true; });
+    if (field.mappable === true && widget !== "readout" && widget !== "none") {
+      rec.midiRow = this.midiAffordance(rec, field);
+      root.appendChild(rec.midiRow);
+    }
     this.a11y(rec.control, field, rec.label, rec.inputs);
     rec.statusEl = el("p", {class: "pui-status", role: "status", "aria-live": "polite", hidden: true});
     root.appendChild(rec.statusEl);
@@ -13933,12 +14075,12 @@
       password.value = isMixedValue(passwordValue) ? "" : valueText(passwordValue, field);
       password.placeholder = isMixedValue(passwordValue) ? "—" : String(field.placeholder || "");
       password.addEventListener("change", function () { self.writeRecord(rec, password.value); });
-      var reveal = el("button", {type: "button", class: "pui-password-reveal", text: "Show", "aria-label": "Show " + self.labelText(field)});
+      var reveal = el("button", {type: "button", class: "pui-password-reveal", text: this.t("chrome.show", "Show"), "aria-label": this.t("chrome.show", "Show") + " " + self.labelText(field)});
       reveal.addEventListener("click", function () {
         var shown = password.type === "text";
         password.type = shown ? "password" : "text";
-        reveal.textContent = shown ? "Show" : "Hide";
-        reveal.setAttribute("aria-label", (shown ? "Show " : "Hide ") + self.labelText(field));
+        reveal.textContent = shown ? self.t("chrome.show", "Show") : self.t("chrome.hide", "Hide");
+        reveal.setAttribute("aria-label", (shown ? self.t("chrome.show", "Show") : self.t("chrome.hide", "Hide")) + " " + self.labelText(field));
       });
       passwordWrap.appendChild(password);
       passwordWrap.appendChild(reveal);
@@ -14423,10 +14565,10 @@
       var box = el("div", {class: "pui-textarea"});
       var area = el("textarea", {id: id, "data-pui-bind": path, rows: widget === "json" ? 6 : 4});
       area.value = valueText(this.value(rec), field);
-      var apply = el("button", {type: "button", class: "pui-button", text: "Apply"});
+      var apply = el("button", {type: "button", class: "pui-button", text: this.t("chrome.apply", "Apply")});
       apply.addEventListener("click", function () { self.writeRecord(rec, area.value); });
       box.appendChild(area); box.appendChild(apply);
-      rec.inputs = [area];
+      rec.inputs = [area, apply];
       rec.edit = area;
       rec.control = area;
       return box;
@@ -16479,7 +16621,7 @@
     rec.checks = [];
     var total = rec.keys.length;
     if (!columns.length) {
-      rec.body.appendChild(el("tr", {}, el("td", {colspan: 1}, el("p", {class: "pui-table-empty", text: "Table has no columns."}))));
+      rec.body.appendChild(el("tr", {}, el("td", {colspan: 1}, el("p", {class: "pui-table-empty", text: this.t("chrome.table_no_columns", "Table has no columns.")}))));
       this.tableUpdateHead(rec);
       return;
     }
@@ -16742,7 +16884,7 @@
     rec.body.innerHTML = "";
     var columns = isArray(block.columns) ? block.columns : [];
     if (!columns.length) {
-      rec.body.appendChild(el("tr", {}, el("td", {colspan: 1}, el("p", {class: "pui-table-empty", text: "Table has no columns."}))));
+      rec.body.appendChild(el("tr", {}, el("td", {colspan: 1}, el("p", {class: "pui-table-empty", text: this.t("chrome.table_no_columns", "Table has no columns.")}))));
       this.tableUpdateHead(rec);
       return;
     }
@@ -17224,7 +17366,7 @@
     if (rec.items.length) return;
     var empty = isObject(rec.block.empty)
       ? this.buildBlock(rec.block.empty)
-      : el("p", {class: "pui-collection-empty", text: "No items."});
+      : el("p", {class: "pui-collection-empty", text: this.t("chrome.no_items", "No items.")});
     rec.emptyEl = empty;
     var before = rec.actions || rec.itemPanel || null;
     if (before) rec.element.insertBefore(empty, before);
@@ -17450,7 +17592,7 @@
     var fallback = block.fallback;
     var node;
     if (isObject(fallback)) node = this.buildBlock(fallback);
-    else node = el("p", {class: "pui-missing", text: "(custom panel '" + slot + "' is not available here)"});
+    else node = el("p", {class: "pui-missing", text: this.t("diag.custom_panel", "(custom panel '{slot}' is not available here)", {slot: slot})});
     if (a11y.name) node.setAttribute("aria-label", String(a11y.name));
     if (a11y.description) node.setAttribute("aria-description", String(a11y.description));
     node.setAttribute("data-pui-slot-fallback", slot);
@@ -17502,8 +17644,8 @@
     var self = this;
     var panel = el("aside", {class: "pui-debug-overlay", role: "complementary", "aria-label": "PUI developer diagnostics"});
     var head = el("header", {class: "pui-debug-head"});
-    head.appendChild(el("strong", {text: "PUI diagnostics"}));
-    var close = el("button", {type: "button", class: "pui-debug-close", text: "×", "aria-label": "Close PUI diagnostics"});
+    head.appendChild(el("strong", {text: this.t("diag.pui_diagnostics", "PUI diagnostics")}));
+    var close = el("button", {type: "button", class: "pui-debug-close", text: "×", "aria-label": this.t("diag.close_diagnostics", "Close PUI diagnostics")});
     close.addEventListener("click", function () { self.setDebug(false); });
     head.appendChild(close);
     panel.appendChild(head);
@@ -17525,12 +17667,12 @@
     if (!this.debugBody) return;
     var d = this.diagnostics();
     var lines = [
-      "host      " + String(d.host || "—") + "   rev " + String(d.rev === null ? "—" : d.rev),
-      "document  " + d.pages + " pages · " + d.sections + " sections · " + d.fields + " fields",
-      "actions   " + d.actions + "   collections " + d.collections + "   custom " + d.custom + "   a11y " + d.a11y,
-      "layout    " + d.density + "   render " + (d.renderMs === null ? "—" : d.renderMs + " ms"),
-      "adapter   " + d.adapterMethods.length + " methods",
-      "last      " + (d.lastAnnounce ? d.lastAnnounce.level + ": " + d.lastAnnounce.text : "—")
+      this.t("debug.host", "host") + "      " + String(d.host || "—") + "   " + this.t("debug.rev", "rev") + " " + String(d.rev === null ? "—" : d.rev),
+      this.t("debug.document", "document") + "  " + d.pages + " " + this.t("debug.pages", "pages") + " · " + d.sections + " " + this.t("debug.sections", "sections") + " · " + d.fields + " " + this.t("debug.fields", "fields"),
+      this.t("debug.actions", "actions") + "   " + d.actions + "   " + this.t("debug.collections", "collections") + " " + d.collections + "   " + this.t("debug.custom", "custom") + " " + d.custom + "   " + this.t("debug.a11y", "a11y") + " " + d.a11y,
+      this.t("debug.layout", "layout") + "    " + d.density + "   " + this.t("debug.render", "render") + " " + (d.renderMs === null ? "—" : d.renderMs + " ms"),
+      this.t("debug.adapter", "adapter") + "   " + d.adapterMethods.length + " " + this.t("debug.methods", "methods"),
+      this.t("debug.last", "last") + "      " + (d.lastAnnounce ? d.lastAnnounce.level + ": " + d.lastAnnounce.text : "—")
     ];
     if (d.lastError && (!d.lastAnnounce || d.lastError.at !== d.lastAnnounce.at)) lines.push("error     " + d.lastError.text);
     this.debugBody.textContent = lines.join("\n");
@@ -17888,7 +18030,7 @@
         option.addEventListener("click", function () { self.presetSelect(rec, preset, id, option); });
         rec.list.appendChild(option);
       });
-      if (!rec.items.length) rec.list.appendChild(el("span", {class: "pui-preset-empty", text: "No presets."}));
+      if (!rec.items.length) rec.list.appendChild(el("span", {class: "pui-preset-empty", text: this.t("chrome.no_presets", "No presets.")}));
     }
     this.presetStorageActions(rec);
     rec.presetSignature = this.presetSignature(rec);
@@ -20016,7 +20158,7 @@
   }
 
   global.PupitreUI = {
-    version: "1.18.39",
+    version: "1.18.40",
     create: create,
     validate: validate,
     validateStructured: validateStructured,
