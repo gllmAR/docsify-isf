@@ -161,8 +161,15 @@
 .pui-switch { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-height: var(--pui-touch); font-size: calc(var(--pui-type-base) * 0.78); font-weight: 600; }
 .pui-switch input[role="switch"] { inline-size: 36px; block-size: 20px; }
 .pui-range { display: flex; align-items: center; gap: 5px; width: 100%; }
-.pui-range > input[type="range"] { flex: 1 1 auto; cursor: ew-resize; }
+.pui-range-hit { position: relative; display: flex; flex: 1 1 auto; min-width: 0; }
+.pui-range-hit > input[type="range"] { flex: 1 1 auto; cursor: ew-resize; }
+.pui-range-touch { display: none; position: absolute; inset: 0; z-index: 2; touch-action: none; }
+@media (pointer: coarse) {
+  .pui-range-touch { display: block; }
+  .pui-range-hit > input[type="range"] { pointer-events: none; }
+}
 .pui-range.is-vertical { flex-direction: column; align-items: center; width: auto; gap: 3px; }
+.pui-range.is-vertical .pui-range-hit { flex: 0 0 auto; }
 .pui-range.is-vertical input[type="range"] {
   writing-mode: vertical-lr; direction: rtl; cursor: ns-resize; flex: 0 0 168px;
   width: var(--pui-touch); min-width: var(--pui-touch); height: 168px; min-height: 168px;
@@ -420,7 +427,7 @@
 
 /* Menu rows share one flexible layout so shortcut hints and submenu arrows
    sit on the end edge without pushing the label off. */
-.pui-menu-popup .pui-button { display: flex; align-items: center; gap: 6px; }
+.pui-menu-popup .pui-button { display: flex; align-items: center; justify-content: flex-start; gap: 6px; }
 .pui-menu-popup .pui-action-label { flex: 1 1 auto; }
 .pui-menu-popup .pui-action-badge { margin-inline-start: auto; }
 .pui-menu-shortcut { margin-inline-start: auto; padding-inline-start: 12px; color: var(--pui-muted); font-size: calc(var(--pui-type-base) * 0.66); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -428,7 +435,9 @@
 .pui-menu-submenu-trigger { display: flex; align-items: center; gap: 6px; width: 100%; text-align: start; }
 .pui-menu-submenu-trigger .pui-toolbar-label { flex: 1 1 auto; }
 .pui-menu-submenu-arrow { color: var(--pui-muted); font-size: calc(var(--pui-type-base) * 0.8); line-height: 1; }
-.pui-menu-popup.is-submenu { top: -5px; inset-inline-start: calc(100% + 2px); min-width: 180px; max-width: min(300px, 80vw); }
+.pui-menu-popup.is-submenu { top: -5px; inset-inline-start: calc(100% + 2px); min-width: 200px; max-width: min(320px, 80vw); }
+.pui-menu-popup.has-open-submenu { overflow: visible; }
+.pui-section-bar .pui-menu-popup { min-width: 200px; }
 .pui-menu-popup.is-submenu.is-align-start { inset-inline-start: auto; inset-inline-end: calc(100% + 2px); }
 
 /* ── app bar ─────────────────────────────────────────────────────────────
@@ -2127,7 +2136,7 @@
 @keyframes pui-progress-indeterminate { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }
 
 .pui-table-grid.is-column-resizable { table-layout: fixed; }
-.pui-table-grid.is-column-resizable th { position: relative; }
+.pui-table-grid.is-column-resizable th { position: sticky; top: 0; }
 .pui-table-resize {
   position: absolute;
   top: 0;
@@ -2194,3 +2203,21 @@
 @media (pointer: coarse) {
   .pui-midi-map { min-height: 44px; min-width: 44px; }
 }
+
+/* Contextual section chrome: a category title with local menus/status/actions.
+   It is a group inside the section, never a second banner. */
+.pui-section-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0 0 6px; padding: 0 0 4px; border-bottom: 1px solid color-mix(in srgb, var(--pui-border) 55%, transparent); min-width: 0; }
+.pui-section-bar-heading { display: flex; align-items: baseline; gap: 8px; flex: 1 1 180px; min-width: 0; }
+.pui-section-bar-heading h3 { margin: 0; flex: 0 0 auto; }
+.pui-section-bar-subtitle { margin: 0; color: var(--pui-muted); font-size: var(--pui-font-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pui-section-bar .pui-appbar-menus { display: flex; flex-wrap: wrap; }
+.pui-section-bar-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.pui-section-bar .pui-section-bar-actions.pui-toolbar { width: auto; flex-wrap: nowrap; margin-inline-start: auto; }
+.pui-section-bar-compact { display: none; }
+@media (max-width: 720px) {
+  .pui-section-bar .pui-appbar-menus { display: none; }
+  .pui-section-bar-compact { display: inline-flex; order: 2; flex: 0 0 auto; }
+  .pui-section-bar-status { display: none; }
+  .pui-section-bar .pui-section-bar-actions.pui-toolbar { margin-inline-start: auto; order: 3; }
+}
+.pui-section-bar .pui-section-toggle { width: auto; }

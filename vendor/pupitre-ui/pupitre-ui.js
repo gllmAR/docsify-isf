@@ -1639,6 +1639,57 @@
     }, this);
   };
 
+  /** Contextual section chrome: a category title plus local menus, status and
+   * actions. This is deliberately not a second `banner`; the panel app bar
+   * remains the single application landmark. */
+  Renderer.prototype.buildSectionBar = function (section, bar, titleEl, titleId) {
+    var self = this;
+    var name = bar.a11y && bar.a11y.name ? String(bar.a11y.name) : String(section.title || section.id || "Section") + " tools";
+    var root = el("header", {class: "pui-section-bar", "data-pui-section-bar": String(bar.id || section.id || ""), role: "group", "aria-label": name});
+    var heading = el("div", {class: "pui-section-bar-heading"});
+    heading.appendChild(titleEl);
+    if (bar.subtitle) heading.appendChild(el("p", {class: "pui-section-bar-subtitle", text: String(bar.subtitle)}));
+    root.appendChild(heading);
+    var menus = isArray(bar.menus) ? bar.menus : [];
+    if (menus.length) {
+      root.appendChild(this.buildMenubar(menus, name + " menus"));
+      var compact = this.buildMenu({
+        kind: "menu",
+        id: String(bar.id || section.id || "section") + "-compact",
+        label: String(bar.compact_label || "Tools"),
+        icon: String(bar.compact_icon || ""),
+        items: menus.map(function (menu) { return Object.assign({kind: "menu"}, menu); })
+      });
+      compact.classList.add("pui-section-bar-compact");
+      root.appendChild(compact);
+    }
+    var statusItems = isArray(bar.status) ? bar.status : [];
+    if (statusItems.length) {
+      var status = el("div", {class: "pui-section-bar-status", role: "group", "aria-label": name + " status"});
+      statusItems.forEach(function (item) {
+        var entry = isObject(item) && !item.kind ? Object.assign({kind: "readout"}, item) : item;
+        self.buildToolbarItem(status, entry, "toolbar");
+      });
+      root.appendChild(status);
+    }
+    var actions = isArray(bar.actions) ? bar.actions : [];
+    if (actions.length) {
+      var actionBar = this.buildToolbar({
+        kind: "toolbar",
+        id: String(bar.id || section.id || "section") + "-actions",
+        items: actions,
+        align: "end",
+        overflow: bar.overflow || "auto",
+        overflow_after: bar.overflow_after,
+        overflow_label: bar.overflow_label,
+        a11y: {name: name + " actions"}
+      });
+      actionBar.classList.add("pui-section-bar-actions");
+      root.appendChild(actionBar);
+    }
+    return root;
+  };
+
   Renderer.prototype.buildSection = function (section, pageIndex, sectionIndex, options) {
     this._sectionRecordIndex = this.sectionRecords.length;
     var embedded = !!this._pageEmbedded;
@@ -1649,23 +1700,49 @@
     var sectionTitle = String(section.title || section.id || "Section");
     var foldable = !embedded && chrome && !!(options && options.foldable);
     var sectionBody = null;
+    var bodyId = null;
+    var toggle = null;
+    var setFolded = null;
+    var folded = false;
     if (foldable) {
-      var bodyId = this.id("section-body");
+      bodyId = this.id("section-body");
       var foldKey = "pui.workbench." + String(options.pageId || "") + "." + String(options.region || "") + ".section." + String(section.id || sectionIndex) + ".folded";
-      var folded = section.default_folded === true;
+      folded = section.default_folded === true;
       try {
         var storedFold = window.localStorage && window.localStorage.getItem(foldKey);
         if (storedFold !== null && storedFold !== undefined) folded = storedFold === "1";
       } catch (error) { /* private mode keeps the document default */ }
-      var title = el("h3", {id: id});
-      var toggle = el("button", {type: "button", class: "pui-section-toggle", "aria-expanded": folded ? "false" : "true", "aria-controls": bodyId});
+    }
+    var title = el("h3", {id: id});
+    if (foldable) {
+      toggle = el("button", {type: "button", class: "pui-section-toggle", "aria-expanded": folded ? "false" : "true", "aria-controls": bodyId});
       toggle.appendChild(el("span", {class: "pui-section-chevron", "aria-hidden": "true", text: "▾"}));
       toggle.appendChild(el("span", {text: sectionTitle}));
       title.appendChild(toggle);
-      sectionEl.appendChild(title);
+    } else {
+      title.textContent = sectionTitle;
+    }
+    var sectionHead = null;
+    // Embedded panels normally suppress section chrome, but an explicitly
+    // declared contextual bar is useful in host drawers (Discover, palettes).
+    var bar = chrome && isObject(section.bar) ? section.bar : null;
+    if (bar) {
+      sectionHead = this.buildSectionBar(section, bar, title, id);
+      sectionEl.appendChild(sectionHead);
       sectionEl.setAttribute("aria-labelledby", id);
+    } else if (!embedded && chrome) {
+      sectionHead = el("div", {class: "pui-section-head"});
+      sectionHead.appendChild(title);
+      sectionEl.appendChild(sectionHead);
+      sectionEl.setAttribute("aria-labelledby", id);
+    } else {
+      // An embedded panel or a chrome-less section has no visible heading;
+      // keep its accessible name so the region is still discoverable.
+      sectionEl.setAttribute("aria-label", sectionTitle);
+    }
+    if (foldable) {
       sectionBody = el("div", {class: "pui-section-body", id: bodyId});
-      var setFolded = function (next) {
+      setFolded = function (next) {
         sectionBody.hidden = next;
         sectionEl.classList.toggle("is-folded", next);
         toggle.setAttribute("aria-expanded", next ? "false" : "true");
@@ -1674,21 +1751,11 @@
       if (folded) setFolded(true);
       toggle.addEventListener("click", function () { setFolded(!sectionBody.hidden); });
       sectionEl.appendChild(sectionBody);
-    } else if (!embedded && chrome) {
-      var head = el("div", {class: "pui-section-head"});
-      head.appendChild(el("h3", {id: id, text: sectionTitle}));
-      sectionEl.appendChild(head);
-      sectionEl.setAttribute("aria-labelledby", id);
-    } else {
-      // An embedded panel or a chrome-less section has no visible heading;
-      // keep its accessible name so the region is still discoverable.
-      sectionEl.setAttribute("aria-label", sectionTitle);
     }
     var sectionHelp = null;
-    var sectionHead = sectionEl.querySelector(".pui-section-head");
     if (section.help) {
       sectionHelp = el("p", {class: "pui-help", text: String(section.help)});
-      (sectionHead || sectionBody || sectionEl).appendChild(sectionHelp);
+      (sectionBody || sectionHead || sectionEl).appendChild(sectionHelp);
     }
     var body = el("div", {class: "pui-fields"});
     var columns = Number(section.layout && section.layout.columns) || 1;
@@ -14183,9 +14250,64 @@
       range.addEventListener("pointercancel", endRangeTransaction);
       range.addEventListener("blur", function () { rec.dragging = false; if (rec.rangeValue !== undefined) emit(rec.rangeValue, true); endRangeTransaction(); });
       var rangeScrub = this.scrubHandle(rec, field, function () { return Number(range.value); }, function (value, final) { emit(value, final); }, this.labelText(field));
-      row.appendChild(range); row.appendChild(number); row.appendChild(rangeScrub);
+      var rangeHit = el("div", {class: "pui-range-hit"});
+      rangeHit.appendChild(range);
+      // A coarse-pointer layer turns each range into an independent pointer
+      // target. Native input ranges only track one finger across a page, so
+      // two faders cannot move together without this hit surface.
+      var touchLayer = el("div", {class: "pui-range-touch", "aria-hidden": "true"});
+      rangeHit.appendChild(touchLayer);
+      row.appendChild(rangeHit); row.appendChild(number); row.appendChild(rangeScrub);
+      var touchDrag = null;
+      var touchValue = function (event) {
+        var rect = range.getBoundingClientRect();
+        var pad = 8;
+        var ratio;
+        if (vertical) {
+          var y = Math.max(rect.top + pad, Math.min(rect.bottom - pad, Number(event.clientY || 0)));
+          ratio = 1 - (y - (rect.top + pad)) / Math.max(1, rect.height - pad * 2);
+        } else {
+          var x = Math.max(rect.left + pad, Math.min(rect.right - pad, Number(event.clientX || 0)));
+          ratio = (x - (rect.left + pad)) / Math.max(1, rect.width - pad * 2);
+        }
+        var min = Number(range.min), max = Number(range.max);
+        return min + Math.max(0, Math.min(1, ratio)) * (max - min);
+      };
+      var touchStart = function (event) {
+        if (rec.readonly || rec.disabled || touchDrag) return;
+        if (event.pointerType === "mouse") return;
+        if (event.button !== undefined && event.button !== 0) return;
+        event.preventDefault();
+        touchDrag = {id: event.pointerId};
+        if (touchLayer.setPointerCapture && event.pointerId !== undefined) {
+          try { touchLayer.setPointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+        }
+        if (range.focus) range.focus({preventScroll: true});
+        rec.dragging = true;
+        if (!rec.rangeTransaction) rec.rangeTransaction = self.beginHostTransaction("field.range", {op: "field.set", path: path, source: "range"});
+        emit(touchValue(event), false);
+      };
+      var touchMove = function (event) {
+        if (!touchDrag || event.pointerId !== touchDrag.id) return;
+        event.preventDefault();
+        emit(touchValue(event), false);
+      };
+      var touchEnd = function (event) {
+        if (!touchDrag || event.pointerId !== touchDrag.id) return;
+        event.preventDefault();
+        var drag = touchDrag;
+        touchDrag = null;
+        try { if (touchLayer.releasePointerCapture) touchLayer.releasePointerCapture(drag.id); } catch (error) { /* ignore */ }
+        rec.dragging = false;
+        if (rec.rangeValue !== undefined) emit(rec.rangeValue, true);
+        endRangeTransaction();
+      };
+      touchLayer.addEventListener("pointerdown", touchStart);
+      touchLayer.addEventListener("pointermove", touchMove);
+      touchLayer.addEventListener("pointerup", touchEnd);
+      touchLayer.addEventListener("pointercancel", touchEnd);
       rec.inputs = [range, number, rangeScrub];
-      rec.range = range; rec.number = number; rec.rangePaint = paintRange;
+      rec.range = range; rec.number = number; rec.rangePaint = paintRange; rec.rangeTouch = touchLayer;
       rec.control = range;
       return row;
     }
@@ -15462,6 +15584,17 @@
     return out;
   };
 
+  /** A submenu is laid out outside its parent popup's box. Let the parent
+   * escape its scroll clip while a child is open, then restore it. */
+  Renderer.prototype.clearSubmenuOverflow = function (popup) {
+    if (!popup || !popup.parentNode || !popup.parentNode.closest) return;
+    var parent = popup.parentNode.closest(".pui-menu-popup");
+    if (!parent) return;
+    if (parent.querySelector(".pui-menu-popup.is-submenu:not([hidden])")) return;
+    parent.classList.remove("has-open-submenu");
+    parent.style.removeProperty("overflow");
+  };
+
   Renderer.prototype.resetSubmenus = function (popup) {
     var subs = popup && popup.querySelectorAll ? popup.querySelectorAll(".pui-menu-popup.is-submenu") : [];
     for (var i = 0; i < subs.length; i++) {
@@ -15471,6 +15604,7 @@
         : null;
       if (row) row.setAttribute("aria-expanded", "false");
     }
+    this.clearSubmenuOverflow(popup);
   };
 
   /** Close every popup in a menu tree without moving focus (used by Tab). */
@@ -15609,6 +15743,7 @@
       popup.style.removeProperty("top");
       popup.style.removeProperty("bottom");
       trigger.setAttribute("aria-expanded", "false");
+      self.clearSubmenuOverflow(popup);
     }
     function open() {
       if (!popup.hasAttribute("hidden")) return;
@@ -15626,6 +15761,11 @@
       popup.classList.remove("is-align-start");
       popup.style.removeProperty("top");
       popup.style.removeProperty("bottom");
+      var parentPopup = wrap.parentNode && wrap.parentNode.closest ? wrap.parentNode.closest(".pui-menu-popup") : null;
+      if (parentPopup) {
+        parentPopup.classList.add("has-open-submenu");
+        parentPopup.style.overflow = "visible";
+      }
       trigger.setAttribute("aria-expanded", "true");
       if (typeof window !== "undefined" && popup.getBoundingClientRect) {
         var rect = popup.getBoundingClientRect();
@@ -16616,6 +16756,10 @@
     var rowActions = isArray(block.row_actions) ? block.row_actions.filter(isObject) : [];
     rec.rowActionCount = rowActions.length ? 1 : 0;
     var colCount = columns.length + (block.multi !== false ? 1 : 0) + (rowActions.length ? 1 : 0);
+    // Emptying tbody can make the browser clamp scrollTop to zero. Capture the
+    // user's position before that happens; the virtual window is then built
+    // from this value and restored after the rows/spacers exist again.
+    var preservedScroll = rec.viewport ? (Number(rec.viewport.scrollTop) || 0) : 0;
     while (rec.body.firstChild) rec.body.removeChild(rec.body.firstChild);
     rec.rowEls = [];
     rec.checks = [];
@@ -16652,8 +16796,7 @@
     var viewportHeight = Math.max(1, Number(block.height) || 320);
     if (rec.focusIndex >= total) rec.focusIndex = Math.max(0, total - 1);
     if (virtual && rec.viewport) {
-      var scrollTop = Number(rec.viewport.scrollTop) || 0;
-      start = Math.max(0, Math.floor(scrollTop / rowHeight) - 2);
+      start = Math.max(0, Math.floor(preservedScroll / rowHeight) - 2);
       end = Math.min(total, start + Math.ceil(viewportHeight / rowHeight) + 5);
       if (rec.focusIndex < start || rec.focusIndex >= end) rec.focusIndex = start;
     }
@@ -16786,6 +16929,7 @@
       bottom.firstChild.style.height = String((total - end) * rowHeight) + "px";
       rec.body.appendChild(bottom);
     }
+    if (virtual && rec.viewport && preservedScroll) rec.viewport.scrollTop = preservedScroll;
     this.tableUpdateHead(rec);
   };
 
@@ -16865,6 +17009,10 @@
 
   Renderer.prototype.tableRebuild = function (rec) {
     var self = this;
+    // Clearing the tbody momentarily collapses scrollHeight in a real browser
+    // and can clamp scrollTop to zero. Capture it before the rebuild and restore
+    // it after the rows/spacers are back. Explicit sort/filter resets still win.
+    var preservedScroll = !rec.resetScroll && rec.viewport ? (Number(rec.viewport.scrollTop) || 0) : 0;
     rec.editing = null;
     rec.committingEdit = false;
     var block = rec.block;
@@ -16936,6 +17084,7 @@
     if (rec.resetScroll && rec.viewport) rec.viewport.scrollTop = 0;
     rec.resetScroll = false;
     this.tableRenderBody(rec);
+    if (preservedScroll && rec.viewport) rec.viewport.scrollTop = preservedScroll;
   };
 
   Renderer.prototype.tableStoreWidths = function (rec) {
@@ -20158,7 +20307,7 @@
   }
 
   global.PupitreUI = {
-    version: "1.18.40",
+    version: "1.18.41",
     create: create,
     validate: validate,
     validateStructured: validateStructured,
